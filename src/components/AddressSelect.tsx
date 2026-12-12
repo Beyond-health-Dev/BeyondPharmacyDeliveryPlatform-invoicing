@@ -104,6 +104,9 @@ function AddressSelectInner({
   const [googleSuggestions, setGoogleSuggestions] = useState<GoogleSuggestion[]>([]);
   const [googleLoading, setGoogleLoading] = useState(false);
   const [googleError, setGoogleError] = useState("");
+  const manual=useRef(false);
+  const details=useRef<AbortController|null>(null);
+  useEffect(()=>()=>details.current?.abort(),[]);
   const [detailsLoadingId, setDetailsLoadingId] = useState<string | null>(null);
   const [addressTouchedForGoogle, setAddressTouchedForGoogle] = useState(false);
   const sessionTokenRef = useRef<string | null>(null);
@@ -120,7 +123,7 @@ function AddressSelectInner({
 
   // Auto-select the matched address from search, then the default address.
   useEffect(() => {
-    if (editingAddressId) return;
+    if (editingAddressId||manual.current) return;
     if (!patientId) return;
     if (value.addressId) return;
     if (value.address || value.city || value.postalCode) return;
@@ -148,6 +151,7 @@ function AddressSelectInner({
   ]);
 
   const resetGoogleSuggestions = () => {
+    details.current?.abort();
     sessionTokenRef.current = null;
     setGoogleSuggestions([]);
     setGoogleLoading(false);
@@ -163,6 +167,7 @@ function AddressSelectInner({
     setSaveError("");
     resetGoogleSuggestions();
     onEditingSavedAddressChange?.(false);
+    manual.current=id===NEW_ADDRESS;
     if (id === NEW_ADDRESS) {
       onChange(EMPTY_ADDRESS);
       return;
@@ -191,6 +196,7 @@ function AddressSelectInner({
   };
 
   const updateAddressField = (field: keyof Omit<AddressValue, "addressId">, text: string) => {
+    details.current?.abort();setDetailsLoadingId(null);onEditingSavedAddressChange?.(!!editingAddressId);manual.current=true;
     if (field === "address") {
       setAddressTouchedForGoogle(true);
     }
@@ -212,6 +218,8 @@ function AddressSelectInner({
   const selectGoogleSuggestion = async (suggestion: GoogleSuggestion) => {
     const sessionToken = sessionTokenRef.current ?? getSessionToken();
     sessionTokenRef.current = sessionToken;
+    details.current?.abort();const controller=new AbortController();details.current=controller;
+    onEditingSavedAddressChange?.(true);
     setDetailsLoadingId(suggestion.placeId);
     setGoogleError("");
 
@@ -220,7 +228,8 @@ function AddressSelectInner({
         placeId: suggestion.placeId,
         sessionToken,
       });
-      const res = await fetch(`/api/${storeSlug}/places/details?${params.toString()}`);
+      const res = await fetch(`/api/${storeSlug}/places/details?${params.toString()}`,{signal:controller.signal});
+      if(controller.signal.aborted)return;
 
       if (!res.ok) {
         const body = (await res.json().catch(() => ({}))) as GoogleUnavailableResponse;
@@ -229,14 +238,15 @@ function AddressSelectInner({
       }
 
       const details = (await res.json()) as GoogleDetails;
+      if(controller.signal.aborted)return;
       const nextAddress: AddressValue = {
         addressId: editingAddressId,
         address:
           details.address ||
           details.formattedAddress.split(",")[0]?.trim() ||
           suggestion.description,
-        city: details.city || displayValue.city,
-        postalCode: details.postalCode || displayValue.postalCode,
+        city: details.city || "",
+        postalCode: details.postalCode || "",
       };
 
       if (editingAddressId) {
@@ -245,11 +255,11 @@ function AddressSelectInner({
         onChange({ ...nextAddress, addressId: null });
       }
 
-      resetGoogleSuggestions();
+      onEditingSavedAddressChange?.(!!editingAddressId);resetGoogleSuggestions();
     } catch {
-      setGoogleError("Address details unavailable");
+      if(!controller.signal.aborted)setGoogleError("Address details unavailable");
     } finally {
-      setDetailsLoadingId(null);
+      if(!controller.signal.aborted){setDetailsLoadingId(null);onEditingSavedAddressChange?.(!!editingAddressId);}
     }
   };
 

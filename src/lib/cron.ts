@@ -1,11 +1,9 @@
 import cron from "node-cron";
+import { deliveryRetentionBoundary } from "./vancouverDate";
 import { Prisma } from "@prisma/client";
 import { prisma } from "./db";
 import { IN_FLIGHT_STEP } from "./externalDispatchStatus";
-import {
-  recurringPeopleMatch,
-  type RecurringPersonInput,
-} from "./recurringDuplicateGuard";
+import { DeliveryPersonIndex } from "./recurringDuplicateGuard";
 import { hasRecurringSkipForDate, isVacationHoldActive } from "./recurringHolds";
 import { getSpokeProviderUserIds } from "./spoke";
 import {
@@ -19,9 +17,6 @@ const MS_PER_WEEK = 7 * 24 * 60 * 60 * 1000;
 // Stop the generation run before the platform's 60s function limit kills it
 // mid-loop (Spoke's 5 req/s write cap makes large dispatch batches slow).
 const GENERATION_TIME_BUDGET_MS = 50_000;
-// A waiting order marked as being sent more recently than this is another
-// release run's; an older mark is a send that was cut short.
-const IN_FLIGHT_WINDOW_MS = 2 * 60 * 1000;
 
 let initialized = false;
 
@@ -31,20 +26,27 @@ export function initCronJobs() {
 
   if (process.env.VERCEL === "1") {
     console.log(
-      "[CRON] Skipping in-process schedulers on Vercel; Vercel Cron handles generation and cleanup."
+      "[CRON] Skipping in-process schedulers on Vercel; Vercel Cron handles generation and cleanup.",
     );
   } else {
-    // Run every day at 6:00 AM to generate orders from recurring templates
-    cron.schedule("0 6 * * *", async () => {
-      console.log("[CRON] Generating recurring orders...");
-      await generateRecurringOrders();
+    cron.schedule("*/5 * * * *", async () => {
+      await (await import("./reconcile")).sweep();
     });
+    // Run every day at 6:00 AM to generate orders from recurring templates
+    cron.schedule(
+      "0 6 * * *",
+      async () => {
+        console.log("[CRON] Generating recurring orders...");
+        await generateRecurringOrders();
+      },
+      { timezone: DELIVERY_TIME_ZONE },
+    );
 
-    // Run every day at 2:00 AM to purge old invoiced records (3-month retention).
+    // Run every day at 2:00 AM to purge old invoiced records (two calendar months).
     // On Vercel this timer would never fire (instances are frozen between
     // requests), so the /api/cron/purge route + Vercel Cron handles it there.
     cron.schedule("0 2 * * *", async () => {
-      console.log("[CRON] Running 3-month data cleanup...");
+      console.log("[CRON] Running two-month delivery cleanup...");
       await purgeOldInvoicedOrders();
     });
   }
@@ -86,6 +88,10 @@ export interface RecurringGenerationResult {
   existing: number;
   skipped: number;
   unprocessed: number;
+  failed?: number;
+  misconfigured?: number;
+  held?: number;
+  duplicate?: number;
 }
 
 export function getVancouverDeliveryDateInfo(now = new Date()): DeliveryDateInfo {
@@ -97,8 +103,7 @@ export function getVancouverDeliveryDateInfo(now = new Date()): DeliveryDateInfo
     weekday: "short",
   }).formatToParts(now);
 
-  const part = (type: string) =>
-    parts.find((p) => p.type === type)?.value ?? "";
+  const part = (type: string) => parts.find((p) => p.type === type)?.value ?? "";
   const dateKey = `${part("year")}-${part("month")}-${part("day")}`;
   const dayStart = new Date(`${dateKey}T00:00:00.000Z`);
   const nextDayStart = new Date(dayStart);
@@ -144,6 +149,17 @@ export function formatGenerationMessage(result: RecurringGenerationResult) {
 }
 
 function formatProfileMessage(result: RecurringGenerationResult) {
+  if (result.failed || result.misconfigured)
+    return (
+      result.created +
+      " created · " +
+      (result.failed ?? 0) +
+      " failed · " +
+      (result.misconfigured ?? 0) +
+      " routing errors. Review Activity and Orders before retrying."
+    );
+  if (result.held && !result.created && !result.unprocessed)
+    return result.held + " held · " + result.existing + " already active.";
   if (result.unprocessed > 0) {
     return `${result.created} order${result.created === 1 ? "" : "s"} generated before the time limit — ${result.unprocessed} profile(s) remaining. Click "Generate Today's Orders" again to continue.`;
   }
@@ -184,30 +200,29 @@ function validDriverId(driver: DriverCandidate | null | undefined, storeId: stri
 }
 
 function utcWeekStart(date: Date) {
-  const start = new Date(
-    Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), date.getUTCDate())
-  );
+  const start = new Date(Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), date.getUTCDate()));
   start.setUTCDate(start.getUTCDate() - start.getUTCDay());
   return start;
 }
 
 export function isRecurringScheduleDue(
   recurring: RecurrenceSchedule,
-  deliveryDate: Pick<DeliveryDateInfo, "weekStart">
+  deliveryDate: Pick<DeliveryDateInfo, "weekStart">,
 ) {
   const interval = recurring.recurrenceIntervalWeeks;
   if (interval <= 1) return true;
 
   const anchorWeekStart = utcWeekStart(recurring.recurrenceAnchorDate);
   const weeksSinceAnchor = Math.floor(
-    (deliveryDate.weekStart.getTime() - anchorWeekStart.getTime()) / MS_PER_WEEK
+    (deliveryDate.weekStart.getTime() - anchorWeekStart.getTime()) / MS_PER_WEEK,
   );
 
   return weeksSinceAnchor >= 0 && weeksSinceAnchor % interval === 0;
 }
 
 export interface RecurringGenerationOptions {
-  storeId?:string;
+  storeId?: string;
+  profileId?: string;
   // Wall-clock budget for the whole run; the loop stops cleanly when exceeded.
   timeBudgetMs?: number;
   // The caller will automatically start a continuation run — switches the
@@ -222,42 +237,83 @@ export interface RecurringGenerationOptions {
 
 export async function generateRecurringOrders(
   now = new Date(),
-  opts: RecurringGenerationOptions = {}
+  opts: RecurringGenerationOptions = {},
 ): Promise<RecurringGenerationResult> {
   const deliveryDate = getVancouverDeliveryDateInfo(now);
+  if (!opts.storeId) {
+    const stores = await prisma.store.findMany({ where: { isActive: true }, select: { id: true } });
+    const totals: RecurringGenerationResult = {
+      dateKey: deliveryDate.dateKey,
+      total: 0,
+      due: 0,
+      created: 0,
+      existing: 0,
+      skipped: 0,
+      released: 0,
+      unprocessed: 0,
+      failed: 0,
+      misconfigured: 0,
+      held: 0,
+      duplicate: 0,
+    };
+    for (const store of stores) {
+      const result = await generateRecurringOrders(now, {
+        ...opts,
+        storeId: store.id,
+        timeBudgetMs: Math.floor((opts.timeBudgetMs ?? GENERATION_TIME_BUDGET_MS) / stores.length),
+      });
+      for (const k of [
+        "total",
+        "due",
+        "created",
+        "existing",
+        "skipped",
+        "released",
+        "unprocessed",
+        "failed",
+        "misconfigured",
+        "held",
+        "duplicate",
+      ] as const)
+        totals[k] = (totals[k] ?? 0) + (result[k] ?? 0);
+    }
+    return totals;
+  }
+  const run = await prisma.generationRun.create({
+    data: { storeId: opts.storeId, serviceDate: deliveryDate.dayStart },
+  });
   const timeBudgetMs = opts.timeBudgetMs ?? GENERATION_TIME_BUDGET_MS;
   // Budget covers the whole run (deferred-dispatch release + generation loop).
   const startedAt = Date.now();
-  const scope={storeId:opts.storeId,store:{isActive:true}};
+  const scope = { storeId: opts.storeId, store: { isActive: true } };
 
   // Batch: auto-clear all expired holds in one query
   const clearedHolds = await prisma.recurringOrder.updateMany({
-    where: { ...scope, isOnHold: true, holdEnd: { lt: deliveryDate.dayStart } },
+    where: { ...scope, id: opts.profileId, isOnHold: true, holdEnd: { lt: deliveryDate.dayStart } },
     data: { isOnHold: false, holdStart: null, holdEnd: null },
   });
   if (clearedHolds.count > 0) {
     console.log(`[CRON] Auto-cleared ${clearedHolds.count} expired vacation holds`);
   }
 
-  // Release future-dated manual Spoke handoffs whose delivery day has arrived,
-  // and flag yesterday's stops that Anchor never progressed.
-  const releasedDispatches = await releaseDueSpokeDispatches(deliveryDate,opts.storeId);
+  // Only release the intended service day. The reconciler monitors missed work.
+  const releaseFailures: string[] = [];
+  const releasedDispatches = opts.profileId
+    ? 0
+    : await releaseDueSpokeDispatches(
+        deliveryDate,
+        opts.storeId,
+        startedAt + Math.floor(timeBudgetMs / 3),
+        releaseFailures,
+      );
   if (releasedDispatches > 0) {
     console.log(`[CRON] Released ${releasedDispatches} scheduled Spoke dispatch(es)`);
-  }
-  if (!opts.storeId && opts.runStallWatchdog !== false) {
-    const stalledDispatches = await flagStalledSpokeDispatches(deliveryDate);
-    if (stalledDispatches > 0) {
-      console.log(`[CRON] Flagged ${stalledDispatches} stalled Spoke dispatch(es) from yesterday`);
-    }
   }
 
   // Active recurring orders whose vacation hold (if any) doesn't cover today.
   // A hold set ahead of time must not stop the deliveries before it starts.
   const activeRecurringOrders = await prisma.recurringOrder.findMany({
-    where: { ...scope,
-      isActive: true,
-    },
+    where: { ...scope, id: opts.profileId, isActive: true },
     orderBy: [{ createdAt: "asc" }, { id: "asc" }],
     include: {
       assignedDriver: {
@@ -273,7 +329,7 @@ export async function generateRecurringOrders(
       deliveryZone: {
         include: {
           defaultDriver: {
-            select: { id: true, role: true, isActive: true, storeId: true },
+            select: { id: true, role: true, isActive: true, storeId: true, name: true, email: true },
           },
         },
       },
@@ -287,12 +343,13 @@ export async function generateRecurringOrders(
   });
 
   const recurringOrders = activeRecurringOrders.filter(
-    (recurring) => !isVacationHoldActive(recurring, deliveryDate.dayStart)
+    (recurring) => !isVacationHoldActive(recurring, deliveryDate.dayStart),
   );
 
   // Batch dedup: fetch all today's orders from recurring templates in one query
   const existingOrders = await prisma.order.findMany({
-    where: { ...scope,
+    where: {
+      ...scope,
       recurringOrderId: { not: null },
       scheduledDate: { gte: deliveryDate.dayStart, lt: deliveryDate.nextDayStart },
     },
@@ -306,7 +363,8 @@ export async function generateRecurringOrders(
   // invisible to the id-based dedup sets above — on Jul 10 2026 that produced
   // double deliveries for three patients (manual stop + recurring stop).
   const todaysLiveOrders = await prisma.order.findMany({
-    where: { ...scope,
+    where: {
+      ...scope,
       status: { not: "CANCELLED" },
       scheduledDate: { gte: deliveryDate.dayStart, lt: deliveryDate.nextDayStart },
     },
@@ -327,7 +385,8 @@ export async function generateRecurringOrders(
   // and failed dispatches don't block, so the cancel-then-regenerate flow and
   // failed-dispatch retries keep working.
   const todaysLiveDispatches = await prisma.externalDispatch.findMany({
-    where: { ...scope,
+    where: {
+      ...scope,
       provider: "SPOKE",
       scheduledDate: { gte: deliveryDate.dayStart, lt: deliveryDate.nextDayStart },
       status: { notIn: ["CANCELLED", "DISPATCH_FAILED"] },
@@ -343,31 +402,33 @@ export async function generateRecurringOrders(
       deliveryPostalCode: true,
     },
   });
+  // Preserve old seller references for late events. Only an explicitly
+  // confirmed resume may allocate a new key after withdrawal.
+  const approvals = await prisma.externalDispatch.findMany({
+    where: {
+      ...scope,
+      scheduledDate: deliveryDate.dayStart,
+      profileId: { not: null },
+      status: "CANCELLED",
+      workflowStep: "RESTORE_APPROVED",
+      needsReview: false,
+    },
+    select: { id: true, profileId: true },
+    orderBy: [{ createdAt: "asc" }, { id: "asc" }],
+  });
+  const approved = new Map(approvals.map((row) => [row.profileId, row.id]));
   const spokeHandledSet = new Set(
     todaysLiveDispatches
       .filter((d) => d.idempotencyKey.startsWith("recurring:"))
       .map((d) => d.idempotencyKey.split(":")[1])
-      .filter(Boolean)
+      .filter(Boolean),
   );
 
   // Bucket today's already-live deliveries (orders + dispatches, any source)
   // by store for the fuzzy person match.
-  const preexistingPeopleByStore = new Map<string, RecurringPersonInput[]>();
+  const preexistingPeopleByStore = new DeliveryPersonIndex();
   for (const row of [...todaysLiveOrders, ...todaysLiveDispatches]) {
-    const bucket = preexistingPeopleByStore.get(row.storeId);
-    const person = {
-      patientId: row.patientId,
-      patientName: row.patientName,
-      patientPhone: row.patientPhone,
-      deliveryAddress: row.deliveryAddress,
-      deliveryCity: row.deliveryCity,
-      deliveryPostalCode: row.deliveryPostalCode,
-    };
-    if (bucket) {
-      bucket.push(person);
-    } else {
-      preexistingPeopleByStore.set(row.storeId, [person]);
-    }
+    preexistingPeopleByStore.add(row.storeId, row);
   }
 
   // Fail closed if the Spoke provider configuration goes missing: anyone who
@@ -376,48 +437,93 @@ export async function generateRecurringOrders(
   // typo'd, redeploy accident), generating an internal order for that driver
   // would silently strand deliveries on an account nobody logs into.
   const configuredSpokeProviderIds = getSpokeProviderUserIds();
-  const historicalProviders = await prisma.externalDispatch.findMany({
-    where: { ...scope, provider: "SPOKE", selectedProviderUserId: { not: null } },
-    select: { selectedProviderUserId: true },
-    distinct: ["selectedProviderUserId"],
+  const registeredProviders = await prisma.user.findMany({
+    where: { storeId: opts.storeId, provider: "SPOKE" },
+    select: { id: true },
   });
   const unconfiguredSpokeProviderIds = new Set(
-    historicalProviders
-      .map((row) => row.selectedProviderUserId as string)
-      .filter((providerId) => !configuredSpokeProviderIds.has(providerId))
+    registeredProviders.map((row) => row.id).filter((id) => !configuredSpokeProviderIds.has(id)),
   );
   const misconfiguredByStore = new Map<string, number>();
 
   let created = 0;
-  let due = 0;
+  let failed = 0,
+    held = activeRecurringOrders.filter(
+      (r) =>
+        isVacationHoldActive(r, deliveryDate.dayStart) &&
+        parseActiveDays(r.activeDays)?.includes(deliveryDate.dayOfWeek) &&
+        isRecurringScheduleDue(r, deliveryDate),
+    ).length,
+    duplicate = 0;
+  let due = held;
   let existing = 0;
   let skipped = 0;
   let unprocessed = 0;
   let processedCount = 0;
   // De-dup identical recurring profiles that are due today. Bucketed by store so the
   // fuzzy match only runs against same-store candidates instead of every profile seen.
-  const seenDueByStore = new Map<string, Array<RecurringPersonInput & { storeId: string }>>();
+  const seenDueByStore = new DeliveryPersonIndex();
+
+  const chunk: Prisma.OrderCreateManyInput[] = [];
+  const failedProfiles: string[] = [];
+  const deferredProfiles: string[] = [];
+  const sends: Array<{ profileId: string; send: () => Promise<void> }> = [];
+
+  async function flush(batch: Prisma.OrderCreateManyInput[]): Promise<void> {
+    if (!batch.length) return;
+    if (Date.now() - startedAt > timeBudgetMs) {
+      deferredProfiles.push(...batch.flatMap((r) => (r.recurringOrderId ? [r.recurringOrderId] : [])));
+      unprocessed += batch.length;
+      return;
+    }
+    try {
+      const saved = await prisma.order.createManyAndReturn({
+        data: batch,
+        skipDuplicates: true,
+        select: { recurringOrderId: true },
+      });
+      created += saved.length;
+      existing += batch.length - saved.length;
+    } catch (error) {
+      // A business rule trigger may reject one row between selection and
+      // insert. Postgres rolls the entire statement back. Isolate that row.
+      if (batch.length > 1) {
+        const mid = Math.floor(batch.length / 2);
+        await flush(batch.slice(0, mid));
+        await flush(batch.slice(mid));
+      } else if (String(error).includes("DUPLICATE_DELIVERY")) {
+        duplicate++;
+        skipped++;
+      } else if (String(error).includes("PROFILE_HELD")) {
+        held++;
+        skipped++;
+      } else {
+        failed++;
+        skipped++;
+        failedProfiles.push(batch[0].recurringOrderId!);
+      }
+    }
+  }
 
   for (const recurring of recurringOrders) {
     // Stop cleanly before the platform kills the function mid-loop. The dedup
     // sets + Spoke idempotency keys make a re-run resume exactly where this
     // left off, so nothing is lost — staff just need to know to re-run.
     if (Date.now() - startedAt > timeBudgetMs) {
-      unprocessed = recurringOrders.length - processedCount;
+      deferredProfiles.push(...recurringOrders.slice(processedCount).map((p) => p.id));
+      unprocessed += recurringOrders.length - processedCount;
       console.warn(
         `[CRON] Generation time budget reached — ${unprocessed} profile(s) left unprocessed; ${
           opts.autoContinuing
             ? "a continuation run will pick them up"
             : 're-run "Generate Today\'s Orders" to continue'
-        }`
+        }`,
       );
       if (opts.notifyOnIncomplete !== false) {
         const message = opts.autoContinuing
           ? `Recurring order generation hit its time limit with ${unprocessed} profile(s) remaining — an automatic continuation has started. If this alert keeps appearing without the count going down, click "Generate Today's Orders".`
           : `Recurring order generation ran out of time — ${unprocessed} profile(s) not yet processed. Click "Generate Today's Orders" to continue where it left off.`;
-        const remainingStoreIds = new Set(
-          recurringOrders.slice(processedCount).map((r) => r.storeId)
-        );
+        const remainingStoreIds = new Set(recurringOrders.slice(processedCount).map((r) => r.storeId));
         for (const storeId of remainingStoreIds) {
           try {
             await prisma.notification.create({
@@ -425,7 +531,9 @@ export async function generateRecurringOrders(
             });
           } catch (notifyErr) {
             console.error(
-              "[CRON] Failed to record incomplete-generation notification:", notifyErr instanceof Error ? notifyErr.name : "OperationError");
+              "[CRON] Failed to record incomplete-generation notification:",
+              notifyErr instanceof Error ? notifyErr.name : "OperationError",
+            );
           }
         }
       }
@@ -437,6 +545,8 @@ export async function generateRecurringOrders(
     const activeDays = parseActiveDays(recurring.activeDays);
     if (!activeDays) {
       console.warn(`[CRON] Skipping recurring order for ${recurring.id} (invalid activeDays)`);
+      failed++;
+      failedProfiles.push(recurring.id);
       skipped++;
       continue;
     }
@@ -454,20 +564,16 @@ export async function generateRecurringOrders(
       deliveryCity: recurring.deliveryCity,
       deliveryPostalCode: recurring.deliveryPostalCode,
     };
-    const seenForStore = seenDueByStore.get(recurring.storeId);
-    if (seenForStore?.some((person) => recurringPeopleMatch(person, recurringPerson))) {
-      console.log(`[CRON] Skipping duplicate recurring profile for ${recurring.id}`);
+    if (seenDueByStore.find(recurring.storeId, recurringPerson)) {
       skipped++;
+      duplicate++;
       continue;
     }
-    if (seenForStore) {
-      seenForStore.push(recurringPerson);
-    } else {
-      seenDueByStore.set(recurring.storeId, [recurringPerson]);
-    }
+    seenDueByStore.add(recurring.storeId, recurringPerson);
 
     // One-day holds from the calendar, and Skip This Week.
     if (hasRecurringSkipForDate(recurring.skips, deliveryDate)) {
+      held++;
       console.log(`[CRON] Skipping recurring order for ${recurring.id} (skip record exists)`);
       skipped++;
       continue;
@@ -485,105 +591,118 @@ export async function generateRecurringOrders(
     // or a manual in-house order entered yesterday for today. Don't deliver
     // twice via the profile. (A profile at a DIFFERENT address still generates
     // — the fuzzy match requires the address to agree.)
-    const preexisting = preexistingPeopleByStore.get(recurring.storeId);
-    if (
-      preexisting?.some((person) => recurringPeopleMatch(person, recurringPerson))
-    ) {
+    if (preexistingPeopleByStore.find(recurring.storeId, recurringPerson)) {
       console.log(
-        `[CRON] Skipping ${recurring.id} — a live delivery for this person/address already exists today`
+        `[CRON] Skipping ${recurring.id} — a live delivery for this person/address already exists today`,
       );
       existing++;
       continue;
     }
 
-    const selectedDriverId = validDriverId(
-      recurring.assignedDriver,
-      recurring.storeId
-    );
+    if (!recurring.deliveryZone.isActive || recurring.deliveryZone.storeId !== recurring.storeId) {
+      failed++;
+      failedProfiles.push(recurring.id);
+      continue;
+    }
+    const effective = validDriverId(recurring.assignedDriver, recurring.storeId)
+      ? recurring.assignedDriver
+      : recurring.deliveryZone.defaultDriver;
+    const selectedDriverId = validDriverId(effective, recurring.storeId);
 
     if (isSelectedSpokeProvider(selectedDriverId)) {
-      try {
-        const result = await dispatchOrderToSpoke({
-          idempotencyKey: buildRecurringSpokeIdempotencyKey(
-            recurring.id,
-            deliveryDate.dateKey
-          ),
-          patientId: recurring.patientId,
-          store: {
-            id: recurring.store.id,
-            slug: recurring.store.slug,
-            name: recurring.store.name,
-          },
-          selectedProviderUser: recurring.assignedDriver
-            ? {
-                id: recurring.assignedDriver.id,
-                name: recurring.assignedDriver.name ?? "Anchor",
-                email: recurring.assignedDriver.email ?? "",
-              }
-            : null,
-          patientName: recurring.patientName,
-          patientPhone: recurring.patientPhone,
-          deliveryAddress: recurring.deliveryAddress,
-          deliveryCity: recurring.deliveryCity,
-          deliveryPostalCode: recurring.deliveryPostalCode,
-          deliveryAddressId: null,
-          deliveryZoneId: recurring.deliveryZoneId,
-          deliveryZoneName: recurring.deliveryZone.name,
-          priceAtCreation: recurring.deliveryZone.price,
-          instructions: recurring.instructions,
-          scheduledDate: deliveryDate.dayStart,
-          scheduledDateKey: deliveryDate.dateKey,
-          createdById: recurring.createdById,
-        });
+      // Queue the handoff only after applying identity and hold precedence.
+      // Fast internal inserts must finish even when Anchor is slow.
+      sends.push({
+        profileId: recurring.id,
+        send: async () => {
+          try {
+            const result = await dispatchOrderToSpoke({
+              idempotencyKey:
+                buildRecurringSpokeIdempotencyKey(recurring.id, deliveryDate.dateKey) +
+                (approved.has(recurring.id) ? ":after:" + approved.get(recurring.id) : ""),
+              patientId: recurring.patientId,
+              store: {
+                id: recurring.store.id,
+                slug: recurring.store.slug,
+                name: recurring.store.name,
+              },
+              selectedProviderUser: effective
+                ? {
+                    id: effective.id,
+                    name: effective.name ?? "Anchor",
+                    email: effective.email ?? "",
+                  }
+                : null,
+              patientName: recurring.patientName,
+              patientPhone: recurring.patientPhone,
+              deliveryAddress: recurring.deliveryAddress,
+              deliveryCity: recurring.deliveryCity,
+              deliveryPostalCode: recurring.deliveryPostalCode,
+              deliveryAddressId: null,
+              deliveryZoneId: recurring.deliveryZoneId,
+              deliveryZoneName: recurring.deliveryZone.name,
+              priceAtCreation: recurring.deliveryZone.price,
+              instructions: recurring.instructions,
+              scheduledDate: deliveryDate.dayStart,
+              scheduledDateKey: deliveryDate.dateKey,
+              createdById: recurring.createdById,
+            });
 
-        existingSet.add(recurring.id);
-        if (result.alreadyDispatched) {
-          existing++;
-          console.log(`[CRON] Spoke dispatch already exists for ${recurring.id} today`);
-        } else {
-          created++;
-          console.log(`[CRON] Sent recurring order for ${recurring.id} (${recurring.storeId}) to Spoke`);
-        }
-      } catch (err) {
-        console.warn(`[CRON] Failed to send recurring order for ${recurring.id} to Spoke:`, err instanceof Error ? err.name : "OperationError");
-        skipped++;
-        // Surface the miss to pharmacy staff — a log line alone means this
-        // patient's delivery is silently lost for the day.
-        try {
-          await prisma.notification.create({
-            data: {
-              type: "SPOKE_DISPATCH_FAILED",
-              message: `Today's recurring order for ${recurring.patientName} (${recurring.deliveryAddress}, ${recurring.deliveryCity}) was NOT sent to Anchor: sending it failed. Press "Generate Today's Orders" on Recurring to try again.`,
-              storeId: recurring.storeId,
-            },
-          });
-        } catch (notifyErr) {
-          console.error("[CRON] Failed to record Spoke dispatch failure notification:", notifyErr instanceof Error ? notifyErr.name : "OperationError");
-        }
-      }
+            existingSet.add(recurring.id);
+            if (result.alreadyDispatched) {
+              existing++;
+              console.log(`[CRON] Spoke dispatch already exists for ${recurring.id} today`);
+            } else {
+              created++;
+              console.log(`[CRON] Sent recurring order for ${recurring.id} (${recurring.storeId}) to Spoke`);
+            }
+          } catch (err) {
+            failed++;
+            failedProfiles.push(recurring.id);
+            console.warn(
+              `[CRON] Failed to send recurring order for ${recurring.id} to Spoke:`,
+              err instanceof Error ? err.name : "OperationError",
+            );
+            skipped++;
+            // Surface the miss to pharmacy staff — a log line alone means this
+            // patient's delivery is silently lost for the day.
+            try {
+              await prisma.notification.create({
+                data: {
+                  type: "SPOKE_DISPATCH_FAILED",
+                  message: `Today's recurring order for ${recurring.patientName} (${recurring.deliveryAddress}, ${recurring.deliveryCity}) needs review. Check Orders and confirm the stop with Anchor before retrying.`,
+                  storeId: recurring.storeId,
+                },
+              });
+            } catch (notifyErr) {
+              console.error(
+                "[CRON] Failed to record Spoke dispatch failure notification:",
+                notifyErr instanceof Error ? notifyErr.name : "OperationError",
+              );
+            }
+          }
+        },
+      });
       continue;
     }
 
     if (recurring.assignedDriverId && !selectedDriverId) {
       console.warn(
-        `[CRON] Recurring profile for ${recurring.id} has an invalid assigned driver (${recurring.assignedDriverId}) — falling back to the zone default`
+        `[CRON] Recurring profile for ${recurring.id} has an invalid assigned driver (${recurring.assignedDriverId}) — falling back to the zone default`,
       );
     }
 
     // A live Spoke dispatch already covers today for this profile (it was
     // Spoke-assigned when dispatched). Don't create a duplicate in-house order.
     if (spokeHandledSet.has(recurring.id)) {
-      console.log(
-        `[CRON] Skipping ${recurring.id} — a live Spoke dispatch already exists today`
-      );
+      console.log(`[CRON] Skipping ${recurring.id} — a live Spoke dispatch already exists today`);
       existing++;
       continue;
     }
 
     // Priority: recurring order's selected non-Spoke driver > zone's default driver > PENDING
     const driverId =
-      selectedDriverId ??
-      validDriverId(recurring.deliveryZone.defaultDriver, recurring.storeId);
+      selectedDriverId ?? validDriverId(recurring.deliveryZone.defaultDriver, recurring.storeId);
     const status = driverId ? "ASSIGNED" : "PENDING";
 
     // Fail closed: this driver has Spoke dispatch history but is missing from
@@ -591,53 +710,41 @@ export async function generateRecurringOrders(
     // strand the delivery. Skip and alert instead.
     if (driverId && unconfiguredSpokeProviderIds.has(driverId)) {
       console.error(
-        `[CRON] NOT generating internal order for ${recurring.id} — driver ${driverId} has Spoke dispatch history but is missing from SPOKE_PROVIDER_USER_IDS`
+        `[CRON] NOT generating internal order for ${recurring.id} — driver ${driverId} has Spoke dispatch history but is missing from SPOKE_PROVIDER_USER_IDS`,
       );
-      misconfiguredByStore.set(
-        recurring.storeId,
-        (misconfiguredByStore.get(recurring.storeId) ?? 0) + 1
-      );
+      misconfiguredByStore.set(recurring.storeId, (misconfiguredByStore.get(recurring.storeId) ?? 0) + 1);
       skipped++;
       continue;
     }
 
-    // Create the order — catch unique constraint errors for race condition safety
-    try {
-      await prisma.order.create({
-        data: {
-          patientId:recurring.patientId,
-          patientName: recurring.patientName,
-          patientPhone: recurring.patientPhone,
-          deliveryAddress: recurring.deliveryAddress,
-          deliveryCity: recurring.deliveryCity,
-          deliveryPostalCode: recurring.deliveryPostalCode,
-          deliveryZoneId: recurring.deliveryZoneId,
-          deliveryZoneName: recurring.deliveryZone.name,
-          priceAtCreation: recurring.deliveryZone.price,
-          instructions: recurring.instructions,
-          status,
-          assignedDriverId: driverId,
-          scheduledDate: deliveryDate.dayStart,
-          recurringOrderId: recurring.id,
-          createdById: recurring.createdById,
-          storeId: recurring.storeId,
-        },
-      });
-      existingSet.add(recurring.id);
-      created++;
-      console.log(`[CRON] Created order for ${recurring.id} (${recurring.storeId}) — ${status}${driverId ? " (auto-assigned)" : ""}`);
-    } catch (err) {
-      if (err instanceof Prisma.PrismaClientKnownRequestError && err.code === "P2002") {
-        // Race condition: another run created this order between the dedup
-        // check and the insert (unique on recurringOrderId + scheduledDate).
-        console.warn(`[CRON] Skipped duplicate for ${recurring.id}`);
-        existing++;
-      } else {
-        // A real database failure — never mislabel it as a duplicate.
-        console.error(`[CRON] Failed to create order for ${recurring.id}:`, err instanceof Error ? err.name : "OperationError");
-        skipped++;
-      }
+    chunk.push({
+      patientId: recurring.patientId,
+      patientName: recurring.patientName,
+      patientPhone: recurring.patientPhone,
+      deliveryAddress: recurring.deliveryAddress,
+      deliveryCity: recurring.deliveryCity,
+      deliveryPostalCode: recurring.deliveryPostalCode,
+      deliveryZoneId: recurring.deliveryZoneId,
+      deliveryZoneName: recurring.deliveryZone.name,
+      priceAtCreation: recurring.deliveryZone.price,
+      instructions: recurring.instructions,
+      status,
+      assignedDriverId: driverId,
+      scheduledDate: deliveryDate.dayStart,
+      recurringOrderId: recurring.id,
+      createdById: recurring.createdById,
+      storeId: recurring.storeId,
+    });
+    if (chunk.length === 100) await flush(chunk.splice(0));
+  }
+  await flush(chunk);
+  for (const job of sends) {
+    if (Date.now() + 9000 > startedAt + timeBudgetMs) {
+      deferredProfiles.push(job.profileId);
+      unprocessed++;
+      continue;
     }
+    await job.send();
   }
 
   for (const [storeId, count] of misconfiguredByStore) {
@@ -650,34 +757,72 @@ export async function generateRecurringOrders(
         },
       });
     } catch (notifyErr) {
-      console.error("[CRON] Failed to record routing-configuration notification:", notifyErr instanceof Error ? notifyErr.name : "OperationError");
+      console.error(
+        "[CRON] Failed to record routing-configuration notification:",
+        notifyErr instanceof Error ? notifyErr.name : "OperationError",
+      );
     }
   }
 
   console.log(`[CRON] Generated ${created} recurring orders for ${deliveryDate.dateKey}`);
-  return {
+  const remaining = opts.profileId
+    ? 0
+    : await prisma.externalDispatch.count({
+        where: {
+          storeId: opts.storeId,
+          scheduledDate: deliveryDate.dayStart,
+          status: "SCHEDULED",
+          sendToken: null,
+          needsReview: false,
+          holdState: null,
+        },
+      });
+  unprocessed += remaining;
+  const result = {
     dateKey: deliveryDate.dateKey,
     released: releasedDispatches,
-    total: recurringOrders.length,
+    total: activeRecurringOrders.length,
     due,
     created,
+    failed: failed + releaseFailures.length,
+    held,
+    duplicate,
+    misconfigured: [...misconfiguredByStore.values()].reduce((sum, n) => sum + n, 0),
     existing,
     skipped,
     unprocessed,
   };
+  await prisma.generationRun.update({
+    where: { id: run.id },
+    data: {
+      status: result.failed || unprocessed || result.misconfigured ? "PARTIAL" : "DONE",
+      result: { ...result, failedProfiles, releaseFailures, deferredProfiles },
+    },
+  });
+  return result;
 }
 
 // Dispatch SCHEDULED (deferred, future-dated) Spoke handoffs whose delivery day
 // has arrived. All dispatch inputs were captured on the ExternalDispatch row at
 // scheduling time; the original idempotency key makes the release replay-safe.
 export async function releaseDueSpokeDispatches(
-  deliveryDate: Pick<DeliveryDateInfo, "nextDayStart">,storeId?:string
+  deliveryDate: Pick<DeliveryDateInfo, "nextDayStart">,
+  storeId?: string,
+  deadline = Date.now() + 40000,
+  releaseFailures: string[] = [],
 ) {
+  const first = new Date(+deliveryDate.nextDayStart - 86400000);
   const dueDispatches = await prisma.externalDispatch.findMany({
-    where: {storeId,store:{isActive:true},
+    where: {
+      storeId,
+      store: { isActive: true },
       provider: "SPOKE",
       status: "SCHEDULED",
-      scheduledDate: { lt: deliveryDate.nextDayStart },
+      priorDayReview: false,
+      needsReview: false,
+      holdState: null,
+      sendToken: null,
+      scheduledDate: { gte: first, lt: deliveryDate.nextDayStart },
     },
     include: {
       store: { select: { id: true, slug: true, name: true } },
@@ -688,23 +833,32 @@ export async function releaseDueSpokeDispatches(
 
   let released = 0;
   for (const dispatch of dueDispatches) {
+    if (Date.now() + 9000 > deadline) break;
+    if (!isSelectedSpokeProvider(dispatch.selectedProviderUserId)) {
+      releaseFailures.push(dispatch.id);
+      await prisma.externalDispatch.updateMany({
+        where: { id: dispatch.id, revision: dispatch.revision },
+        data: { needsReview: true, workflowStep: "ROUTING_REVIEW", nextCheckAt: null },
+      });
+      continue;
+    }
     // Take the order in one statement just before sending. It must still be
     // waiting (not cancelled or sent since the list above was read) and not
     // marked by another run that is sending it now (the 6 AM run and a
     // Generate press can overlap); otherwise both would send it, and the
     // loser's failed call would raise a false "not sent" alert. Skipped
-    // quietly. A run killed mid-send leaves the order waiting with an old
-    // mark, so a later run sends it. workflowStep is nullable, and a NOT over
+    // quietly. An interrupted send stays marked for reconciliation.
+    // workflowStep is nullable, and a NOT over
     // NULL matches nothing, hence the OR.
     const taken = await prisma.externalDispatch.updateMany({
       where: {
         id: dispatch.id,
+        revision: dispatch.revision,
+        needsReview: false,
+        holdState: null,
+        sendToken: null,
         status: "SCHEDULED",
-        OR: [
-          { workflowStep: null },
-          { workflowStep: { not: IN_FLIGHT_STEP } },
-          { updatedAt: { lte: new Date(Date.now() - IN_FLIGHT_WINDOW_MS) } },
-        ],
+        OR: [{ workflowStep: null }, { workflowStep: { not: IN_FLIGHT_STEP } }],
       },
       data: { workflowStep: IN_FLIGHT_STEP },
     });
@@ -747,19 +901,24 @@ export async function releaseDueSpokeDispatches(
         console.log(`[CRON] Released scheduled Spoke dispatch for ${dispatch.id}`);
       }
     } catch (err) {
+      releaseFailures.push(dispatch.id);
       console.warn(
-        `[CRON] Failed to release scheduled Spoke dispatch for ${dispatch.id}:`, err instanceof Error ? err.name : "OperationError");
+        `[CRON] Failed to release scheduled Spoke dispatch for ${dispatch.id}:`,
+        err instanceof Error ? err.name : "OperationError",
+      );
       try {
         await prisma.notification.create({
           data: {
             type: "SPOKE_DISPATCH_FAILED",
-            message: `The waiting order for ${dispatch.patientName} (${dispatch.deliveryAddress}, ${dispatch.deliveryCity}) was NOT sent to Anchor: sending it failed. Open Orders and press Retry on it.`,
+            message: `The waiting order for ${dispatch.patientName} (${dispatch.deliveryAddress}, ${dispatch.deliveryCity}) needs review. Verify the result in Orders and with Anchor before retrying.`,
             storeId: dispatch.storeId,
           },
         });
       } catch (notifyErr) {
         console.error(
-          "[CRON] Failed to record Spoke release failure notification:", notifyErr instanceof Error ? notifyErr.name : "OperationError");
+          "[CRON] Failed to record Spoke release failure notification:",
+          notifyErr instanceof Error ? notifyErr.name : "OperationError",
+        );
       }
     }
   }
@@ -767,86 +926,109 @@ export async function releaseDueSpokeDispatches(
   return released;
 }
 
-// One-shot watchdog: a dispatch still sitting in Spoke's unassigned queue the
-// morning AFTER its delivery date means the delivery was likely missed (this is
-// exactly how the Shirley Heap Jul 6 2026 incident went unnoticed). The window
-// only covers yesterday so each miss alerts exactly once.
-export async function flagStalledSpokeDispatches(
-  deliveryDate: Pick<DeliveryDateInfo, "dayStart">
-) {
-  const yesterdayStart = new Date(deliveryDate.dayStart);
-  yesterdayStart.setUTCDate(yesterdayStart.getUTCDate() - 1);
-
-  const stalled = await prisma.externalDispatch.findMany({
-    where: {
-      provider: "SPOKE",
-      status: { in: ["PENDING", "STOP_CREATED", "SUBMITTED"] },
-      scheduledDate: { gte: yesterdayStart, lt: deliveryDate.dayStart },
-    },
-    select: {
-      patientName: true,
-      deliveryAddress: true,
-      deliveryCity: true,
-      scheduledDate: true,
-      status: true,
-      storeId: true,
-    },
-  });
-
-  for (const dispatch of stalled) {
-    try {
-      await prisma.notification.create({
-        data: {
-          type: "SPOKE_DISPATCH_STALLED",
-          message: `Spoke stop for ${dispatch.patientName} (${dispatch.deliveryAddress}, ${dispatch.deliveryCity}) scheduled for ${dispatch.scheduledDate.toISOString().slice(0, 10)} was never allocated or delivered (status: ${dispatch.status}). Check Anchor's dashboard — this delivery may have been missed.`,
-          storeId: dispatch.storeId,
-        },
-      });
-    } catch (err) {
-      console.error("[CRON] Failed to record stalled Spoke dispatch notification:", err instanceof Error ? err.name : "OperationError");
-    }
-  }
-
-  return stalled.length;
-}
-
 const PURGE_BATCH_SIZE = 500;
 
-export async function purgeOldInvoicedOrders() {
-  const cutoff=new Date(); cutoff.setUTCMonth(cutoff.getUTCMonth()-3);
-  const progress={orders:{attempted:0,committed:0,failed:0,cursor:""},dispatches:{attempted:0,committed:0,failed:0,cursor:""},notices:{attempted:0,committed:0,failed:0,cursor:""}};
-  const run=await prisma.cleanupRun.create({data:{progress}});
-  const resources=Object.keys(progress) as (keyof typeof progress)[];
-  for(const resource of resources){
-    const stats=progress[resource];
+export async function purgeOldInvoicedOrders(now = new Date()) {
+  const { serviceDay, cutoff } = deliveryRetentionBoundary(now);
+  // Read notification retention is independent of delivery retention.
+  const noticeCutoff = new Date(now);
+  noticeCutoff.setUTCMonth(noticeCutoff.getUTCMonth() - 3);
+  const progress = {
+    orders: { attempted: 0, committed: 0, failed: 0, cursor: "" },
+    dispatches: { attempted: 0, committed: 0, failed: 0, cursor: "" },
+    notices: { attempted: 0, committed: 0, failed: 0, cursor: "" },
+  };
+  const run = await prisma.cleanupRun.create({ data: { progress } });
+  const resources = Object.keys(progress) as (keyof typeof progress)[];
+  for (const resource of resources) {
+    const stats = progress[resource];
     try {
-      while(true){
-        const size=await prisma.$transaction(async tx=>{
-          const page={select:{id:true},orderBy:{id:"asc" as const},take:PURGE_BATCH_SIZE};
-          const id={gt:stats.cursor};
-          const settled={isInvoiced:true,completedAt:{lt:cutoff},status:{in:["DELIVERED","FAILED"]},invoiceLineItems:{some:{},every:{invoice:{status:"FINALIZED"},serviceDate:{not:null},recipient:{not:null}}}};
-          const closed={status:{in:["DELIVERED","CANCELLED"]},resolvedAt:{lt:cutoff}};
-          const old={orderId:null,createdAt:{lt:cutoff},isRead:true};
-          const batch=resource==="orders"?await tx.order.findMany({...page,where:{...settled,id}}):
-            resource==="dispatches"?await tx.externalDispatch.findMany({...page,where:{...closed,id}}):
-            await tx.notification.findMany({...page,where:{...old,id}});
+      while (true) {
+        const size = await prisma.$transaction(async (tx) => {
+          const page = { select: { id: true }, orderBy: { id: "asc" as const }, take: PURGE_BATCH_SIZE };
+          const id = { gt: stats.cursor };
+          const eligible = { priorDayReview: false, scheduledDate: { lt: serviceDay } };
+          const settled = {
+            ...eligible,
+            isInvoiced: true,
+            held: false,
+            completedAt: { lt: cutoff },
+            status: { in: ["DELIVERED", "FAILED"] },
+            invoiceLineItems: {
+              some: {},
+              every: {
+                invoice: { status: "FINALIZED" },
+                serviceDate: { not: null },
+                recipient: { not: null },
+              },
+            },
+          };
+          const closed = {
+            ...eligible,
+            needsReview: false,
+            holdState: null,
+            sendToken: null,
+            OR: [
+              { workflowStep: null },
+              {
+                workflowStep: {
+                  notIn: [
+                    "CANCELLED_BUT_ACTIVE",
+                    "CANCEL_CLEANUP_FAILED",
+                    "SENDING",
+                    "WITHDRAWAL_UNCONFIRMED",
+                    "HOLD_WITHDRAWN",
+                  ],
+                },
+              },
+            ],
+            status: { in: ["DELIVERED", "CANCELLED"] },
+            resolvedAt: { lt: cutoff },
+          };
+          const old = {
+            orderId: null,
+            createdAt: { lt: noticeCutoff },
+            isRead: true,
+            OR: [{ incidentKey: null }, { resolvedAt: { not: null } }],
+          };
+          const batch =
+            resource === "orders"
+              ? await tx.order.findMany({ ...page, where: { ...settled, id } })
+              : resource === "dispatches"
+                ? await tx.externalDispatch.findMany({ ...page, where: { ...closed, id } })
+                : await tx.notification.findMany({ ...page, where: { ...old, id } });
           if (!batch.length) return 0;
-          stats.attempted+=batch.length;
-          const ids={in:batch.map(x=>x.id)};
-          const deleted=resource==="orders"?await tx.order.deleteMany({where:{...settled,id:ids}}):
-            resource==="dispatches"?await tx.externalDispatch.deleteMany({where:{...closed,id:ids}}):
-            await tx.notification.deleteMany({where:{...old,id:ids}});
-          const next={...stats,committed:stats.committed+deleted.count,cursor:batch[batch.length-1].id};
-          await tx.cleanupRun.update({where:{id:run.id},data:{progress:{...progress,[resource]:next}}});
-          return {next,size:batch.length};
+          stats.attempted += batch.length;
+          const ids = { in: batch.map((x) => x.id) };
+          const deleted =
+            resource === "orders"
+              ? await tx.order.deleteMany({ where: { ...settled, id: ids } })
+              : resource === "dispatches"
+                ? await tx.externalDispatch.deleteMany({ where: { ...closed, id: ids } })
+                : await tx.notification.deleteMany({ where: { ...old, id: ids } });
+          const next = {
+            ...stats,
+            committed: stats.committed + deleted.count,
+            cursor: batch[batch.length - 1].id,
+          };
+          await tx.cleanupRun.update({
+            where: { id: run.id },
+            data: { progress: { ...progress, [resource]: next } },
+          });
+          return { next, size: batch.length };
         });
-        if(!size)break;
-        Object.assign(stats,size.next);
-        if(size.size<PURGE_BATCH_SIZE)break;
+        if (!size) break;
+        Object.assign(stats, size.next);
+        if (size.size < PURGE_BATCH_SIZE) break;
       }
-    } catch {stats.failed=Math.max(1,stats.attempted-stats.committed);}
+    } catch {
+      stats.failed = Math.max(1, stats.attempted - stats.committed);
+    }
   }
-  const success=resources.every(k=>!progress[k].failed);
-  await prisma.cleanupRun.update({where:{id:run.id},data:{progress,state:success?"COMPLETE":"PARTIAL",finishedAt:new Date()}});
-  return {success,progress,runId:run.id};
+  const success = resources.every((k) => !progress[k].failed);
+  await prisma.cleanupRun.update({
+    where: { id: run.id },
+    data: { progress, state: success ? "COMPLETE" : "PARTIAL", finishedAt: new Date() },
+  });
+  return { success, progress, runId: run.id };
 }

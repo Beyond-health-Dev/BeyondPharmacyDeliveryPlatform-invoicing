@@ -11,7 +11,7 @@ interface StoreLike {
  * store-scoped admin must be acting on their OWN store rather than whichever
  * slug happens to be in the URL.
  */
-export async function requireStoreAdmin<T extends StoreLike>(store: T | null, wrongStoreStatus=401) {
+export async function requireStoreAdmin<T extends StoreLike>(store: T | null, wrongStoreStatus = 401) {
   if (!store) {
     return { error: NextResponse.json({ error: "Store not found" }, { status: 404 }) };
   }

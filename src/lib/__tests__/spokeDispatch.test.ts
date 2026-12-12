@@ -76,7 +76,7 @@ afterEach(() => {
 describe("dispatchOrderToSpoke sends", () => {
   it("a new same-day order and ends SUBMITTED with the stop id", async () => {
     const result = await dispatchOrderToSpoke(
-      sendInput({ onBeforeComplete: async () => ({ patientId: "p1", deliveryAddressId: "a1" }) })
+      sendInput({ onBeforeComplete: async () => ({ patientId: "p1", deliveryAddressId: "a1" }) }),
     );
 
     expect(result.alreadyDispatched).toBe(false);
@@ -96,7 +96,11 @@ describe("dispatchOrderToSpoke sends", () => {
   });
 
   it("a waiting order on release day, keeping it SCHEDULED while the call is out", async () => {
-    const waiting = table.addRow({ idempotencyKey: KEY, status: "SCHEDULED", workflowStep: "AWAITING_RELEASE" });
+    const waiting = table.addRow({
+      idempotencyKey: KEY,
+      status: "SCHEDULED",
+      workflowStep: "AWAITING_RELEASE",
+    });
     spoke.createStop.mockImplementation(async () => {
       expect(table.row(waiting.id)).toMatchObject({ status: "SCHEDULED", workflowStep: "SENDING" });
       return stopCreated();
@@ -110,13 +114,21 @@ describe("dispatchOrderToSpoke sends", () => {
   });
 
   it("a retry of a failed order with no stop yet", async () => {
-    const failed = table.addRow({ idempotencyKey: KEY, status: "DISPATCH_FAILED", errorMessage: "Spoke timed out." });
+    const failed = table.addRow({
+      idempotencyKey: KEY,
+      status: "DISPATCH_FAILED",
+      errorMessage: "Spoke timed out.",
+    });
 
     const result = await dispatchOrderToSpoke(sendInput());
 
     expect(result.alreadyDispatched).toBe(false);
     expect(spoke.createStop).toHaveBeenCalledTimes(1);
-    expect(table.row(failed.id)).toMatchObject({ status: "SUBMITTED", spokeStopId: NEW_STOP, errorMessage: null });
+    expect(table.row(failed.id)).toMatchObject({
+      status: "SUBMITTED",
+      spokeStopId: NEW_STOP,
+      errorMessage: null,
+    });
   });
 
   it("a retry of a failed order whose stop already exists, without creating another", async () => {
@@ -166,11 +178,15 @@ describe("dispatchOrderToSpoke never sends", () => {
       expect(spoke.createStop).not.toHaveBeenCalled();
       expect(table.writeCount()).toBe(0);
       expect(table.row(existing.id)).toEqual(before);
-    }
+    },
   );
 
   it("an order cancelled between the first read and the check before calling Spoke", async () => {
-    const waiting = table.addRow({ idempotencyKey: KEY, status: "SCHEDULED", workflowStep: "AWAITING_RELEASE" });
+    const waiting = table.addRow({
+      idempotencyKey: KEY,
+      status: "SCHEDULED",
+      workflowStep: "AWAITING_RELEASE",
+    });
     let afterCancel: ExternalDispatch | null = null;
     table.externalDispatch.findUnique.mockImplementationOnce(async (args) => {
       const read = await table.impl.findUnique(args);
@@ -184,21 +200,34 @@ describe("dispatchOrderToSpoke never sends", () => {
     expect(result).toMatchObject({ alreadyDispatched: true, dispatch: { status: "CANCELLED" } });
     expect(spoke.createStop).not.toHaveBeenCalled();
     expect(table.row(waiting.id)).toEqual(afterCancel);
-    expect(table.row(waiting.id)).toMatchObject({ status: "CANCELLED", workflowStep: "CANCEL_UNASSIGNED_STOP" });
+    expect(table.row(waiting.id)).toMatchObject({
+      status: "CANCELLED",
+      workflowStep: "CANCEL_UNASSIGNED_STOP",
+    });
   });
 
   it("a save for today onto a request already held for tomorrow, and writes nothing", async () => {
-    const held = table.addRow({ idempotencyKey: KEY, status: "SCHEDULED", scheduledDate: new Date("2026-11-23T00:00:00.000Z") });
+    const held = table.addRow({
+      idempotencyKey: KEY,
+      status: "SCHEDULED",
+      scheduledDate: new Date("2026-11-23T00:00:00.000Z"),
+    });
     const before = { ...held };
     const onBeforeComplete = vi.fn(async () => ({ patientId: "p1", deliveryAddressId: "a1" }));
 
     const err = await dispatchOrderToSpoke(
-      sendInput({ scheduledDate: new Date("2026-11-22T00:00:00.000Z"), scheduledDateKey: "2026-11-22", onBeforeComplete })
+      sendInput({
+        scheduledDate: new Date("2026-11-22T00:00:00.000Z"),
+        scheduledDateKey: "2026-11-22",
+        onBeforeComplete,
+      }),
     ).catch((e) => e);
 
     expect(err).toBeInstanceOf(SpokeDispatchError);
     expect(err.statusCode).toBe(409);
-    expect(err.message).toMatch(/^This order was already saved for Mon, Nov 23 and is waiting to go to Anchor\./);
+    expect(err.message).toMatch(
+      /^This order was already saved for Mon, Nov 23 and is waiting to go to Anchor\./,
+    );
     expect(spoke.createStop).not.toHaveBeenCalled();
     expect(onBeforeComplete).not.toHaveBeenCalled();
     expect(table.writeCount()).toBe(0);
@@ -206,7 +235,11 @@ describe("dispatchOrderToSpoke never sends", () => {
   });
 
   it("a replay for another day onto a row that is already sent, instead of quietly returning it", async () => {
-    table.addRow({ idempotencyKey: KEY, status: "SUBMITTED", scheduledDate: new Date("2026-11-21T00:00:00.000Z") });
+    table.addRow({
+      idempotencyKey: KEY,
+      status: "SUBMITTED",
+      scheduledDate: new Date("2026-11-21T00:00:00.000Z"),
+    });
 
     await expect(dispatchOrderToSpoke(sendInput())).rejects.toMatchObject({ statusCode: 409 });
     expect(table.writeCount()).toBe(0);
@@ -214,7 +247,11 @@ describe("dispatchOrderToSpoke never sends", () => {
 
   it("when the other save won the race for another day", async () => {
     table.externalDispatch.create.mockImplementationOnce(async (args) => {
-      table.addRow({ idempotencyKey: KEY, status: "SCHEDULED", scheduledDate: new Date("2026-11-24T00:00:00.000Z") });
+      table.addRow({
+        idempotencyKey: KEY,
+        status: "SCHEDULED",
+        scheduledDate: new Date("2026-11-24T00:00:00.000Z"),
+      });
       return table.impl.create(args);
     });
 
@@ -266,7 +303,13 @@ describe("a cancel during the Spoke call wins", () => {
       return stopCreated();
     });
     spoke.deleteStop.mockRejectedValue(
-      new SpokeDispatchError("Spoke CANCEL_UNASSIGNED_STOP failed with status 500.", 502, null, "CANCEL_UNASSIGNED_STOP", 500)
+      new SpokeDispatchError(
+        "Spoke CANCEL_UNASSIGNED_STOP failed with status 500.",
+        502,
+        null,
+        "CANCEL_UNASSIGNED_STOP",
+        500,
+      ),
     );
 
     const result = await dispatchOrderToSpoke(sendInput());
@@ -278,7 +321,10 @@ describe("a cancel during the Spoke call wins", () => {
       workflowStep: "CANCEL_CLEANUP_FAILED",
     });
     expect(table.notifications).toHaveLength(1);
-    expect(table.notifications[0]).toMatchObject({ type: "SPOKE_CANCEL_INCOMPLETE", storeId: table.STORE.id });
+    expect(table.notifications[0]).toMatchObject({
+      type: "SPOKE_CANCEL_INCOMPLETE",
+      storeId: table.STORE.id,
+    });
     expect(table.notifications[0].message).toContain("Riley Chen (7380 120 St, Surrey)");
     expect(table.notifications[0].message).toContain("Anchor's list");
   });
@@ -308,7 +354,7 @@ describe("a cancel during the Spoke call wins", () => {
           Object.assign(byKey(), { status: "CANCELLED", workflowStep: "CANCEL_UNASSIGNED_STOP" });
           return { patientId: "p1", deliveryAddressId: "a1" };
         },
-      })
+      }),
     );
 
     expect(result).toMatchObject({ alreadyDispatched: true, dispatch: { status: "CANCELLED" } });
@@ -316,19 +362,29 @@ describe("a cancel during the Spoke call wins", () => {
     expect(byKey()).toMatchObject({ status: "CANCELLED", spokeStopId: NEW_STOP, patientId: "p1" });
   });
 
-  it("treats a stop Spoke says is already gone as removed", async () => {
+  it("keeps a 404 during a send cancellation open for Anchor verification", async () => {
     spoke.createStop.mockImplementation(async () => {
       cancelHere(byKey());
       return stopCreated();
     });
     spoke.deleteStop.mockRejectedValue(
-      new SpokeDispatchError("Spoke CANCEL_UNASSIGNED_STOP failed with status 404.", 502, null, "CANCEL_UNASSIGNED_STOP", 404)
+      new SpokeDispatchError(
+        "Spoke CANCEL_UNASSIGNED_STOP failed with status 404.",
+        502,
+        null,
+        "CANCEL_UNASSIGNED_STOP",
+        404,
+      ),
     );
 
     await dispatchOrderToSpoke(sendInput());
 
-    expect(byKey()).toMatchObject({ status: "CANCELLED", workflowStep: "CANCEL_UNASSIGNED_STOP" });
-    expect(table.notifications).toEqual([]);
+    expect(byKey()).toMatchObject({
+      status: "CANCELLED",
+      workflowStep: "CANCEL_CLEANUP_FAILED",
+      needsReview: true,
+    });
+    expect(table.notifications).toHaveLength(1);
   });
 });
 
@@ -345,7 +401,7 @@ describe("Anchor's update during the Spoke call", () => {
     });
 
     const result = await dispatchOrderToSpoke(
-      sendInput({ onBeforeComplete: async () => ({ patientId: "p1", deliveryAddressId: "a1" }) })
+      sendInput({ onBeforeComplete: async () => ({ patientId: "p1", deliveryAddressId: "a1" }) }),
     );
 
     expect(result.alreadyDispatched).toBe(false);
@@ -363,20 +419,33 @@ describe("Anchor's update during the Spoke call", () => {
 
 describe("a failed Spoke call", () => {
   const failure = () =>
-    new SpokeDispatchError("Spoke CREATE_UNASSIGNED_STOP failed with status 503.", 502, { error: "busy" }, "CREATE_UNASSIGNED_STOP", 503);
+    new SpokeDispatchError(
+      "Spoke CREATE_UNASSIGNED_STOP failed with status 503.",
+      502,
+      { error: "busy" },
+      "CREATE_UNASSIGNED_STOP",
+      503,
+    );
 
-  it.each(["SCHEDULED", "PENDING", "DISPATCH_FAILED"])("marks a %s order failed with the new message", async (status) => {
-    const existing = table.addRow({ idempotencyKey: KEY, status, errorMessage: status === "DISPATCH_FAILED" ? "Old failure." : null });
-    spoke.createStop.mockRejectedValue(failure());
+  it.each(["SCHEDULED", "PENDING", "DISPATCH_FAILED"])(
+    "marks a %s order failed with the new message",
+    async (status) => {
+      const existing = table.addRow({
+        idempotencyKey: KEY,
+        status,
+        errorMessage: status === "DISPATCH_FAILED" ? "Old failure." : null,
+      });
+      spoke.createStop.mockRejectedValue(failure());
 
-    await expect(dispatchOrderToSpoke(sendInput())).rejects.toMatchObject({ statusCode: 502 });
+      await expect(dispatchOrderToSpoke(sendInput())).rejects.toMatchObject({ statusCode: 502 });
 
-    expect(table.row(existing.id)).toMatchObject({
-      status: "DISPATCH_FAILED",
-      workflowStep: "CREATE_UNASSIGNED_STOP",
-      errorMessage: "Spoke CREATE_UNASSIGNED_STOP failed with status 503.",
-    });
-  });
+      expect(table.row(existing.id)).toMatchObject({
+        status: "DISPATCH_FAILED",
+        workflowStep: "CREATE_UNASSIGNED_STOP",
+        errorMessage: "Spoke CREATE_UNASSIGNED_STOP failed with status 503.",
+      });
+    },
+  );
 
   it("marks a waiting order failed when Spoke isn't set up", async () => {
     const waiting = table.addRow({ idempotencyKey: KEY, status: "SCHEDULED" });
@@ -424,7 +493,7 @@ describe("a failed Spoke call after the order moved on", () => {
       502,
       null,
       "CREATE_UNASSIGNED_STOP",
-      upstreamStatus
+      upstreamStatus,
     );
 
   function cancelledDuringCall(error: SpokeDispatchError) {
@@ -451,11 +520,18 @@ describe("a failed Spoke call after the order moved on", () => {
         alreadyDispatched: true,
         dispatch: { status: "CANCELLED", workflowStep: "CANCEL_CLEANUP_FAILED" },
       });
-      expect(byKey()).toMatchObject({ status: "CANCELLED", workflowStep: "CANCEL_CLEANUP_FAILED", errorMessage: null });
+      expect(byKey()).toMatchObject({
+        status: "CANCELLED",
+        workflowStep: "CANCEL_CLEANUP_FAILED",
+        errorMessage: null,
+      });
       expect(table.notifications).toHaveLength(1);
-      expect(table.notifications[0]).toMatchObject({ type: "SPOKE_CANCEL_INCOMPLETE", storeId: table.STORE.id });
+      expect(table.notifications[0]).toMatchObject({
+        type: "SPOKE_CANCEL_INCOMPLETE",
+        storeId: table.STORE.id,
+      });
       expect(table.notifications[0].message).toContain("Riley Chen (7380 120 St, Surrey)");
-    }
+    },
   );
 
   it("still alerts staff, without throwing, when the cancel can't be flagged", async () => {
@@ -470,7 +546,10 @@ describe("a failed Spoke call after the order moved on", () => {
     expect(result).toMatchObject({ alreadyDispatched: true, dispatch: { status: "CANCELLED" } });
     expect(byKey()).toMatchObject({ status: "CANCELLED", workflowStep: "CANCEL_UNASSIGNED_STOP" });
     expect(table.notifications).toHaveLength(1);
-    expect(table.notifications[0]).toMatchObject({ type: "SPOKE_CANCEL_INCOMPLETE", storeId: table.STORE.id });
+    expect(table.notifications[0]).toMatchObject({
+      type: "SPOKE_CANCEL_INCOMPLETE",
+      storeId: table.STORE.id,
+    });
     expect(table.notifications[0].message).toContain("Remove it in Spoke");
   });
 
@@ -484,7 +563,7 @@ describe("a failed Spoke call after the order moved on", () => {
       expect(result).toMatchObject({ alreadyDispatched: true, dispatch: { status: "CANCELLED" } });
       expect(byKey()).toMatchObject({ status: "CANCELLED", workflowStep: "CANCEL_UNASSIGNED_STOP" });
       expect(table.notifications).toEqual([]);
-    }
+    },
   );
 
   it("doesn't alert twice when Anchor's update already said it is active", async () => {
@@ -511,18 +590,26 @@ describe("a failed Spoke call after the order moved on", () => {
           cancelHere(byKey());
           throw new Error("Could not save the patient.");
         },
-      })
+      }),
     );
 
     expect(result).toMatchObject({ alreadyDispatched: true, dispatch: { status: "CANCELLED" } });
-    expect(byKey()).toMatchObject({ status: "CANCELLED", workflowStep: "CANCEL_UNASSIGNED_STOP", spokeStopId: NEW_STOP });
+    expect(byKey()).toMatchObject({
+      status: "CANCELLED",
+      workflowStep: "CANCEL_UNASSIGNED_STOP",
+      spokeStopId: NEW_STOP,
+    });
     expect(table.notifications).toEqual([]);
   });
 
   it("keeps an order another run sent meanwhile", async () => {
     table.addRow({ idempotencyKey: KEY, status: "SCHEDULED" });
     spoke.createStop.mockImplementation(async () => {
-      Object.assign(byKey(), { status: "SUBMITTED", workflowStep: "CREATE_UNASSIGNED_STOP", spokeStopId: NEW_STOP });
+      Object.assign(byKey(), {
+        status: "SUBMITTED",
+        workflowStep: "CREATE_UNASSIGNED_STOP",
+        spokeStopId: NEW_STOP,
+      });
       throw failed(503);
     });
 
@@ -535,8 +622,6 @@ describe("a failed Spoke call after the order moved on", () => {
 });
 
 describe("two runs sending one waiting order", () => {
-  // Both claim it and call Spoke under the same idempotency key (Spoke makes
-  // one stop). The loser's call fails; the winner's succeeds.
   function deferred<T>() {
     let resolve!: (value: T) => void;
     let reject!: (reason: unknown) => void;
@@ -557,68 +642,37 @@ describe("two runs sending one waiting order", () => {
     });
     const winner = dispatchOrderToSpoke(sendInput());
     const loser = dispatchOrderToSpoke(sendInput());
-    await vi.waitFor(() => expect(calls).toHaveLength(2));
-    const timeout = new SpokeDispatchError("Spoke CREATE_UNASSIGNED_STOP request timed out.", 502, null, "CREATE_UNASSIGNED_STOP", null);
-    return {
-      winner,
-      loser,
-      succeed: () => calls[0].resolve(stopCreated()),
-      fail: () => calls[1].reject(timeout),
-    };
+    await vi.waitFor(() => expect(calls).toHaveLength(1));
+    return { winner, loser, calls };
   }
-
-  it("ends SUBMITTED when the loser records its failure first", async () => {
-    const run = await startBoth();
-
-    run.fail();
-    await expect(run.loser).rejects.toBeInstanceOf(SpokeDispatchError);
-    expect(byKey().status).toBe("DISPATCH_FAILED");
-    run.succeed();
-    const result = await run.winner;
-
-    expect(result).toMatchObject({ alreadyDispatched: false, dispatch: { status: "SUBMITTED" } });
-    expect(byKey()).toMatchObject({ status: "SUBMITTED", spokeStopId: NEW_STOP, errorMessage: null });
+  it("only one worker owns the outbound request", async () => {
+    const { winner, loser, calls } = await startBoth();
+    expect((await loser).alreadyDispatched).toBe(true);
+    calls[0].resolve(stopCreated());
+    await winner;
+    expect(calls).toHaveLength(1);
+    expect(byKey().status).toBe("SUBMITTED");
   });
-
-  it("ends SUBMITTED when the loser records its failure after the winner's writes", async () => {
-    const run = await startBoth();
-
-    run.succeed();
-    expect(await run.winner).toMatchObject({ alreadyDispatched: false });
-    run.fail();
-    const late = await run.loser;
-
-    expect(late).toMatchObject({ alreadyDispatched: true, dispatch: { status: "SUBMITTED" } });
-    expect(byKey()).toMatchObject({ status: "SUBMITTED", spokeStopId: NEW_STOP, errorMessage: null });
-    expect(table.notifications).toEqual([]);
+  it("holds an ambiguous send for review even after a retry", async () => {
+    const { winner, loser, calls } = await startBoth();
+    await loser;
+    calls[0].reject(new SpokeDispatchError("timeout", 502, null, "CREATE_UNASSIGNED_STOP", null));
+    await expect(winner).rejects.toThrow();
+    await dispatchOrderToSpoke(sendInput());
+    expect(byKey().needsReview).toBe(true);
+    expect(calls).toHaveLength(1);
   });
-
-  it("ends SUBMITTED when the loser's failure lands between the winner's two writes", async () => {
-    const run = await startBoth();
-    let between: string | null = null;
-    table.externalDispatch.updateMany.mockImplementation(async (args) => {
-      const result = await table.impl.updateMany(args);
-      if (args.data.status === "STOP_CREATED") {
-        run.fail();
-        await expect(run.loser).rejects.toBeInstanceOf(SpokeDispatchError);
-        between = byKey().status;
-      }
-      return result;
-    });
-
-    run.succeed();
-    const result = await run.winner;
-
-    expect(between).toBe("DISPATCH_FAILED");
-    expect(result).toMatchObject({ alreadyDispatched: false, dispatch: { status: "SUBMITTED" } });
-    expect(byKey()).toMatchObject({ status: "SUBMITTED", spokeStopId: NEW_STOP, errorMessage: null });
+  it("blocks a worker with an expired lease until reconciled", async () => {
+    table.addRow({ idempotencyKey: KEY, status: "PENDING", sendToken: "expired", leaseUntil: new Date(0) });
+    await dispatchOrderToSpoke(sendInput());
+    expect(spoke.createStop).not.toHaveBeenCalled();
   });
 });
 
 describe("scheduleDeferredSpokeDispatch", () => {
   it("holds a future-dated order as SCHEDULED without calling Spoke", async () => {
     const result = await scheduleDeferredSpokeDispatch(
-      sendInput({ onBeforeComplete: async () => ({ patientId: "p1", deliveryAddressId: "a1" }) })
+      sendInput({ onBeforeComplete: async () => ({ patientId: "p1", deliveryAddressId: "a1" }) }),
     );
 
     expect(result.alreadyDispatched).toBe(false);
@@ -634,12 +688,19 @@ describe("scheduleDeferredSpokeDispatch", () => {
   });
 
   it("returns a replayed hold for the same day exactly as it is", async () => {
-    const existing = table.addRow({ idempotencyKey: KEY, status: "SCHEDULED", workflowStep: "AWAITING_RELEASE" });
+    const existing = table.addRow({
+      idempotencyKey: KEY,
+      status: "SCHEDULED",
+      workflowStep: "AWAITING_RELEASE",
+    });
     const before = { ...existing };
 
     const result = await scheduleDeferredSpokeDispatch(sendInput());
 
-    expect(result).toMatchObject({ alreadyDispatched: true, dispatch: { id: existing.id, status: "SCHEDULED" } });
+    expect(result).toMatchObject({
+      alreadyDispatched: true,
+      dispatch: { id: existing.id, status: "SCHEDULED" },
+    });
     expect(table.writeCount()).toBe(0);
     expect(table.row(existing.id)).toEqual(before);
   });
@@ -657,24 +718,33 @@ describe("scheduleDeferredSpokeDispatch", () => {
       expect(err.message).toMatch(/^This order was already saved for Mon, Nov 23/);
       expect(table.writeCount()).toBe(0);
       expect(table.row(existing.id)).toEqual(before);
-    }
+    },
   );
 
   it.each([
-    ["CANCEL_CLEANUP_FAILED", "but it may still be in Anchor's list. Remove it in Spoke so Anchor doesn't deliver it, then save it again."],
-    ["CANCELLED_BUT_ACTIVE", "but Anchor has started on it. Contact Anchor so it isn't delivered, then save it again."],
-  ])("refuses a replay onto a cancelled row Anchor may still have (%s), saying to sort that out first", async (workflowStep, ending) => {
-    table.addRow({ idempotencyKey: KEY, status: "CANCELLED", workflowStep });
+    [
+      "CANCEL_CLEANUP_FAILED",
+      "but it may still be in Anchor's list. Remove it in Spoke so Anchor doesn't deliver it, then save it again.",
+    ],
+    [
+      "CANCELLED_BUT_ACTIVE",
+      "but Anchor has started on it. Contact Anchor so it isn't delivered, then save it again.",
+    ],
+  ])(
+    "refuses a replay onto a cancelled row Anchor may still have (%s), saying to sort that out first",
+    async (workflowStep, ending) => {
+      table.addRow({ idempotencyKey: KEY, status: "CANCELLED", workflowStep });
 
-    const err = await scheduleDeferredSpokeDispatch(sendInput()).catch((e) => e);
+      const err = await scheduleDeferredSpokeDispatch(sendInput()).catch((e) => e);
 
-    expect(err).toBeInstanceOf(SpokeDispatchError);
-    expect(err.statusCode).toBe(409);
-    expect(err.message).toMatch(/^This order was already saved for Mon, Nov 23 and then cancelled, /);
-    expect(err.message.endsWith(ending)).toBe(true);
-    expect(err.message).not.toContain("make a new order");
-    expect(table.writeCount()).toBe(0);
-  });
+      expect(err).toBeInstanceOf(SpokeDispatchError);
+      expect(err.statusCode).toBe(409);
+      expect(err.message).toMatch(/^This order was already saved for Mon, Nov 23 and then cancelled, /);
+      expect(err.message.endsWith(ending)).toBe(true);
+      expect(err.message).not.toContain("make a new order");
+      expect(table.writeCount()).toBe(0);
+    },
+  );
 
   it("refuses a save for tomorrow whose same-day send failed, so it isn't taken as held", async () => {
     // Saved for today, the send failed (or was cut short), then staff moved
@@ -687,13 +757,13 @@ describe("scheduleDeferredSpokeDispatch", () => {
     const before = { ...failed };
 
     const err = await scheduleDeferredSpokeDispatch(
-      sendInput({ scheduledDate: new Date("2026-11-23T00:00:00.000Z"), scheduledDateKey: "2026-11-23" })
+      sendInput({ scheduledDate: new Date("2026-11-23T00:00:00.000Z"), scheduledDateKey: "2026-11-23" }),
     ).catch((e) => e);
 
     expect(err).toBeInstanceOf(SpokeDispatchError);
     expect(err.statusCode).toBe(409);
     expect(err.message).toBe(
-      "This order was already saved for Sun, Nov 22 and didn't reach Anchor. Cancel that one on Orders first (and check Anchor's list if it may have been sent), then save it again for the new day."
+      "This order was already saved for Sun, Nov 22 and didn't reach Anchor. Cancel that one on Orders first (and check Anchor's list if it may have been sent), then save it again for the new day.",
     );
     expect(table.writeCount()).toBe(0);
     expect(table.rows).toHaveLength(1);
@@ -726,13 +796,20 @@ describe("scheduleDeferredSpokeDispatch", () => {
 
   it("refuses when the other save won the race for another day", async () => {
     table.externalDispatch.create.mockImplementationOnce(async (args) => {
-      table.addRow({ idempotencyKey: KEY, status: "PENDING", scheduledDate: new Date("2026-11-22T00:00:00.000Z") });
+      table.addRow({
+        idempotencyKey: KEY,
+        status: "PENDING",
+        scheduledDate: new Date("2026-11-22T00:00:00.000Z"),
+      });
       return table.impl.create(args);
     });
 
     await expect(scheduleDeferredSpokeDispatch(sendInput())).rejects.toMatchObject({ statusCode: 409 });
     expect(table.rows).toHaveLength(1);
-    expect(table.rows[0]).toMatchObject({ status: "PENDING", scheduledDate: new Date("2026-11-22T00:00:00.000Z") });
+    expect(table.rows[0]).toMatchObject({
+      status: "PENDING",
+      scheduledDate: new Date("2026-11-22T00:00:00.000Z"),
+    });
   });
 
   it("refuses another store's key", async () => {

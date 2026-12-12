@@ -16,7 +16,9 @@ import {
 import { toneBadgeClasses } from "@/lib/statusTheme";
 
 interface SerializedDelivery {
-  id: string;revision?:number;
+  id: string;
+  revision?: number;
+  held?: boolean;
   patientName: string;
   deliveryAddress: string;
   deliveryCity: string;
@@ -32,13 +34,15 @@ interface SerializedDelivery {
 export default function DeliveryList({
   deliveries,
   storeSlug,
-  selectedDate,todayKey,
+  selectedDate,
+  todayKey,
   isToday,
   eligibleForBatchDeliver,
 }: {
   deliveries: SerializedDelivery[];
   storeSlug: string;
-  selectedDate: string;todayKey?:string;
+  selectedDate: string;
+  todayKey?: string;
   isToday: boolean;
   eligibleForBatchDeliver: number;
 }) {
@@ -56,7 +60,12 @@ export default function DeliveryList({
     );
   });
 
-  const batch=filtered.filter(d=>d.scheduledDate.startsWith(selectedDate)&&["ASSIGNED","PICKED_UP","IN_TRANSIT"].includes(d.status));
+  const batch = filtered.filter(
+    (d) =>
+      !d.held &&
+      d.scheduledDate.startsWith(selectedDate) &&
+      ["ASSIGNED", "PICKED_UP", "IN_TRANSIT"].includes(d.status),
+  );
   const active = filtered.filter((d) => d.status !== "DELIVERED");
   const delivered = filtered.filter((d) => d.status === "DELIVERED");
 
@@ -73,30 +82,19 @@ export default function DeliveryList({
     const secondaryText = failed ? "text-navy" : "text-muted";
 
     return (
-      <div
-        key={delivery.id}
-        className={cn(failed ? cardAttention : cardInteractive, "p-4")}
-      >
+      <div key={delivery.id} className={cn(failed ? cardAttention : cardInteractive, "p-4")}>
         <div className="flex items-start justify-between gap-2">
           <div className="min-w-0 flex-1">
             <p className="font-semibold text-navy break-words">
               {delivery.patientName} <small>#{delivery.id.slice(-6)}</small>
             </p>
-            <p className={cn("text-sm mt-1 break-words", secondaryText)}>
-              {delivery.deliveryAddress}
-            </p>
+            <p className={cn("text-sm mt-1 break-words", secondaryText)}>{delivery.deliveryAddress}</p>
             <p className={cn("text-sm", secondaryText)}>
               {delivery.deliveryCity}, {delivery.deliveryPostalCode}
             </p>
-            {delivery.instructions && (
-              <p className="text-sm text-navy mt-1">
-                Note: {delivery.instructions}
-              </p>
-            )}
+            {delivery.instructions && <p className="text-sm text-navy mt-1">Note: {delivery.instructions}</p>}
             {delivery.status === "FAILED" && delivery.failedReason && (
-              <p className="text-sm text-danger mt-1 font-semibold">
-                Failed: {delivery.failedReason}
-              </p>
+              <p className="text-sm text-danger mt-1 font-semibold">Failed: {delivery.failedReason}</p>
             )}
             {isFromPreviousDay && (
               <p className="text-xs text-navy mt-1">
@@ -104,15 +102,11 @@ export default function DeliveryList({
               </p>
             )}
             {delivery.attemptCount > 1 && (
-              <p className={cn("text-xs mt-1", secondaryText)}>
-                Attempt #{delivery.attemptCount}
-              </p>
+              <p className={cn("text-xs mt-1", secondaryText)}>Attempt #{delivery.attemptCount}</p>
             )}
           </div>
           <span className={failed ? toneBadgeClasses("white") : statusBadgeClasses(delivery.status)}>
-            {delivery.status === "FAILED"
-              ? "FAILED"
-              : delivery.status.replace("_", " ")}
+            {delivery.status === "FAILED" ? "FAILED" : delivery.status.replace("_", " ")}
           </span>
         </div>
 
@@ -125,26 +119,27 @@ export default function DeliveryList({
           </Link>
         )}
 
-        {delivery.status === "ASSIGNED" && deliveryDay<=(todayKey??selectedDate) && (
-          <PickUpButton revision={delivery.revision??0} orderId={delivery.id} storeSlug={storeSlug} />
+        {delivery.status === "ASSIGNED" && deliveryDay <= (todayKey ?? selectedDate) && (
+          <PickUpButton revision={delivery.revision ?? 0} orderId={delivery.id} storeSlug={storeSlug} />
         )}
 
-        {(delivery.status === "PICKED_UP" ||
-          delivery.status === "IN_TRANSIT") && (
+        {delivery.held && (
+          <p role="alert" className="text-danger font-semibold">
+            On hold. Contact the pharmacy and confirm return.
+          </p>
+        )}
+        {!delivery.held && (delivery.status === "PICKED_UP" || delivery.status === "IN_TRANSIT") && (
           <Link
             href={`/${storeSlug}/deliver/${delivery.id}`}
             className={`${primaryButtonFull} mt-3 block text-center`}
           >
-            {delivery.status === "PICKED_UP"
-              ? "Start Delivery"
-              : "Complete Delivery"}
+            {delivery.status === "PICKED_UP" ? "Start Delivery" : "Complete Delivery"}
           </Link>
         )}
 
         {delivery.status === "DELIVERED" && delivery.completedAt && (
           <p className="mt-2 text-xs text-navy font-semibold">
-            Delivered at{" "}
-            {new Date(delivery.completedAt).toLocaleTimeString()}
+            Delivered at {new Date(delivery.completedAt).toLocaleTimeString()}
           </p>
         )}
       </div>
@@ -153,10 +148,11 @@ export default function DeliveryList({
 
   return (
     <div>
-      {isToday && batch.length>0 && eligibleForBatchDeliver > 0 && (
+      {isToday && (
         <BatchDeliverButton
+          key={storeSlug + selectedDate}
           storeSlug={storeSlug}
-          items={batch}
+          items={eligibleForBatchDeliver > 0 ? batch : []}
         />
       )}
 
@@ -183,16 +179,18 @@ export default function DeliveryList({
 
       {filtered.length === 0 ? (
         <div className={emptyState}>
-          {search ? "No matching deliveries found." : <>No orders <span className="text-navy">scheduled</span> for this date.</>}
+          {search ? (
+            "No matching deliveries found."
+          ) : (
+            <>
+              No orders <span className="text-navy">scheduled</span> for this date.
+            </>
+          )}
         </div>
       ) : (
         <>
           {/* Active deliveries section */}
-          {active.length > 0 && (
-            <div className="space-y-3">
-              {active.map(renderCard)}
-            </div>
-          )}
+          {active.length > 0 && <div className="space-y-3">{active.map(renderCard)}</div>}
 
           {active.length === 0 && delivered.length > 0 && !search && (
             <div className={`${emptyState} mb-4`}>
@@ -201,9 +199,7 @@ export default function DeliveryList({
           )}
 
           {active.length === 0 && delivered.length > 0 && search && (
-            <div className={`${emptyState} mb-4`}>
-              No matching active deliveries.
-            </div>
+            <div className={`${emptyState} mb-4`}>No matching active deliveries.</div>
           )}
 
           {/* Delivered section */}
@@ -218,16 +214,10 @@ export default function DeliveryList({
                   <span className="text-navy">&#10003;</span>
                   Delivered ({delivered.length})
                 </span>
-                <span className="text-navy">
-                  {showDelivered ? "\u25B2" : "\u25BC"}
-                </span>
+                <span className="text-navy">{showDelivered ? "\u25B2" : "\u25BC"}</span>
               </button>
 
-              {showDelivered && (
-                <div className="space-y-3 mt-3">
-                  {delivered.map(renderCard)}
-                </div>
-              )}
+              {showDelivered && <div className="space-y-3 mt-3">{delivered.map(renderCard)}</div>}
             </div>
           )}
         </>

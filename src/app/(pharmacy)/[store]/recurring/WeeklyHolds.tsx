@@ -6,7 +6,12 @@ import RetryAlert from "./RetryAlert";
 import { groupWeeklyHolds, holdNote, HOLD_TYPE_LABELS, type WeeklyHoldInstance } from "@/lib/weeklyHolds";
 import styles from "@/styles/recurring-calendar.module.css";
 
-const shortDate = new Intl.DateTimeFormat("en-CA", { weekday: "short", day: "numeric", month: "short", timeZone: "UTC" });
+const shortDate = new Intl.DateTimeFormat("en-CA", {
+  weekday: "short",
+  day: "numeric",
+  month: "short",
+  timeZone: "UTC",
+});
 const NONE: WeeklyHoldInstance[] = [];
 
 // Popovers need Safari 17 or Firefox 125. Older browsers get a plain shown or
@@ -28,7 +33,14 @@ function hidePanel(panel: HTMLElement | null) {
   }
 }
 
-export default function WeeklyHolds({ instances, weekLabel, busy, error, refresh, covered }: {
+export default function WeeklyHolds({
+  instances,
+  weekLabel,
+  busy,
+  error,
+  refresh,
+  covered,
+}: {
   // The shown week's deliveries; null until they have been read.
   instances: WeeklyHoldInstance[] | null;
   weekLabel: string;
@@ -104,41 +116,83 @@ export default function WeeklyHolds({ instances, weekLabel, busy, error, refresh
 
   return (
     <div ref={dockRef} className={styles.holdsDock}>
-      <button ref={tabRef} type="button" aria-controls={id} aria-haspopup="dialog"
+      <button
+        ref={tabRef}
+        type="button"
+        aria-controls={id}
+        aria-haspopup="dialog"
         popoverTarget={native ? id : undefined}
         aria-expanded={native ? undefined : open}
-        onClick={native ? undefined : () => {
-          if (open) return setOpen(false);
-          setOpen(true);
-          refresh();
-        }}
-        className={styles.holdsTab} data-active={(known && count > 0) || undefined}>
+        onClick={
+          native
+            ? undefined
+            : () => {
+                if (open) return setOpen(false);
+                setOpen(true);
+                refresh();
+              }
+        }
+        className={styles.holdsTab}
+        data-active={(known && count > 0) || undefined}
+      >
         <CirclePause size={19} strokeWidth={1.8} aria-hidden="true" />
         Weekly holds
         <span className={styles.holdsBadge} aria-live="polite">
-          {known ? count : "—"}<span className="sr-only">{known ? (count === 1 ? " patient" : " patients") : " count unavailable"}</span>
+          {known ? count : "—"}
+          <span className="sr-only">
+            {known ? (count === 1 ? " patient" : " patients") : " count unavailable"}
+          </span>
         </span>
         <ChevronUp size={15} className={styles.holdsChevron} aria-hidden="true" />
       </button>
-      <section ref={panelRef} id={id} role="dialog" aria-labelledby={id + "-title"} className={styles.holdsPanel}
+      <section
+        ref={panelRef}
+        id={id}
+        role="dialog"
+        aria-labelledby={id + "-title"}
+        className={styles.holdsPanel}
         popover={native ? "auto" : undefined}
         hidden={!native && !open}
         data-open={(!native && open) || undefined}
-        onToggle={native ? (event) => { if (event.newState === "open") refresh(); } : undefined}>
+        onToggle={
+          native
+            ? (event) => {
+                if (event.newState === "open") refresh();
+              }
+            : undefined
+        }
+      >
         <header className={styles.holdsHeader}>
           <div>
             <h3 id={id + "-title"}>Weekly holds</h3>
-            <p>{weekLabel} · All drivers{known && ` · ${count} ${count === 1 ? "patient" : "patients"}`}</p>
+            <p>
+              {weekLabel} · All drivers{known && ` · ${count} ${count === 1 ? "patient" : "patients"}`}
+            </p>
           </div>
-          <button type="button" aria-label="Close weekly holds" className={styles.holdsClose}
+          <button
+            type="button"
+            aria-label="Close weekly holds"
+            className={styles.holdsClose}
             popoverTarget={native ? id : undefined}
             popoverTargetAction={native ? "hide" : undefined}
-            onClick={native ? undefined : closeFallback}>
+            onClick={native ? undefined : closeFallback}
+          >
             <X size={17} aria-hidden="true" />
           </button>
         </header>
-        <div ref={bodyRef} className={styles.holdsBody} tabIndex={0} aria-label="Patients and hold reasons" role="region" aria-busy={busy}>
-          {!known && busy && !error && <p role="status" className={styles.holdsMessage}>Loading holds…</p>}
+        <div
+          ref={bodyRef}
+          className={styles.holdsBody}
+          tabIndex={0}
+          aria-label="Patients and hold reasons"
+          role="region"
+          aria-busy={busy}
+        >
+          {!known && busy && !error && (
+            <p role="status" className={styles.holdsMessage}>
+              Loading holds…
+            </p>
+          )}
           {error && (
             <RetryAlert
               message={known ? "Couldn’t update holds. " : "Couldn’t load holds. "}
@@ -148,25 +202,37 @@ export default function WeeklyHolds({ instances, weekLabel, busy, error, refresh
               className={styles.holdsMessage}
             />
           )}
-          {known && (count ? (
-            <ul className={styles.holdPatients}>
-              {patients.map((patient) => (
-                <li key={patient.id}>
-                  <h4>{patient.name}</h4>
-                  {patient.address && <p className={styles.holdsAddress}>{patient.address}</p>}
-                  {patient.holds.map((hold) => {
-                    const note = holdNote(hold);
-                    return (
-                      <div className={styles.holdDetail} key={JSON.stringify([hold.type, hold.reason])}>
-                        <p>{HOLD_TYPE_LABELS[hold.type]} · {hold.dates.map((date) => shortDate.format(new Date(date + "T00:00:00Z"))).join(" · ")}</p>
-                        {note && <p>{note}</p>}
-                      </div>
-                    );
-                  })}
-                </li>
-              ))}
-            </ul>
-          ) : <p className={styles.holdsMessage}>No patients have deliveries on hold this week.</p>)}
+          {known &&
+            (count ? (
+              <ul className={styles.holdPatients}>
+                {patients.map((patient) => (
+                  <li key={patient.id}>
+                    <h4>{patient.name}</h4>
+                    {patient.address && <p className={styles.holdsAddress}>{patient.address}</p>}
+                    {patient.holds.map((hold) => {
+                      const note = holdNote(hold);
+                      return (
+                        <div
+                          className={styles.holdDetail}
+                          key={JSON.stringify([hold.type, hold.reason, hold.destination, hold.dates])}
+                        >
+                          {hold.destination && <p>{hold.destination}</p>}
+                          <p>
+                            {HOLD_TYPE_LABELS[hold.type]} ·{" "}
+                            {hold.dates
+                              .map((date) => shortDate.format(new Date(date + "T00:00:00Z")))
+                              .join(" · ")}
+                          </p>
+                          {note && <p>{note}</p>}
+                        </div>
+                      );
+                    })}
+                  </li>
+                ))}
+              </ul>
+            ) : (
+              <p className={styles.holdsMessage}>No patients have deliveries on hold this week.</p>
+            ))}
         </div>
       </section>
     </div>

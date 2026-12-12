@@ -1,12 +1,10 @@
+import { validDay } from "@/lib/vancouverDate";
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/db";
 import { auth } from "@/lib/auth";
 import { resolveStore } from "@/lib/store";
 
-export async function GET(
-  req: NextRequest,
-  { params }: { params: Promise<{ store: string }> }
-) {
+export async function GET(req: NextRequest, { params }: { params: Promise<{ store: string }> }) {
   const { store: storeSlug } = await params;
   const store = await resolveStore(storeSlug);
   if (!store) {
@@ -25,11 +23,8 @@ export async function GET(
   const start = req.nextUrl.searchParams.get("start");
   const end = req.nextUrl.searchParams.get("end");
 
-  if (!start || !end) {
-    return NextResponse.json(
-      { error: "Start and end dates required" },
-      { status: 400 }
-    );
+  if (!validDay(start) || !validDay(end) || start > end) {
+    return NextResponse.json({ error: "Start and end dates required" }, { status: 400 });
   }
 
   const orders = await prisma.order.findMany({
@@ -42,14 +37,21 @@ export async function GET(
         lte: new Date(end + "T23:59:59.999Z"),
       },
     },
-    orderBy: { scheduledDate: "asc" },
+    select: {
+      scheduledDate: true,
+      patientName: true,
+      deliveryAddress: true,
+      deliveryCity: true,
+      deliveryZoneName: true,
+      priceAtCreation: true,
+    },
+    orderBy: [{ scheduledDate: "asc" }, { id: "asc" }],
   });
 
   const header = "Date,Patient,Address,City,Zone,Amount";
   const rows = orders.map((o) => {
     const date = new Date(o.scheduledDate).toISOString().split("T")[0];
-    const escape = (s: string | null) =>
-      s ? `"${s.replace(/"/g, '""')}"` : "";
+    const escape = (s: string | null) => (s ? `"${s.replace(/"/g, '""')}"` : "");
     return [
       date,
       escape(o.patientName),
