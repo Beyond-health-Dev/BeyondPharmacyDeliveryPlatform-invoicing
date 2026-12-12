@@ -154,6 +154,7 @@ model RecurringOrder {
 }
 
 model RecurringOrderSkip {
+  originalReason String?
   id               String         @id @default(cuid())
   recurringOrderId String
   recurringOrder   RecurringOrder @relation(fields: [recurringOrderId], references: [id])
@@ -172,6 +173,8 @@ model RecurringOrderSkip {
 }
 
 model Order {
+  priorDayReview Boolean @default(false)
+  legacySlot Int @default(0)
   occurrenceId String @default(dbgenerated("(gen_random_uuid())::text")) @unique
   revision Int @default(0)
   extraDelivery Boolean @default(false)
@@ -223,7 +226,7 @@ model Order {
   invoiceLineItems InvoiceLineItem[]
   notifications    Notification[]
 
-  @@unique([recurringOrderId, scheduledDate])
+  @@unique([recurringOrderId, scheduledDate, legacySlot], map: "Order_recurringOrderId_scheduledDate_key")
   @@index([storeId, scheduledDate])
   @@index([storeId, status])
   @@index([storeId, patientId])
@@ -320,6 +323,7 @@ model ExternalPlan {
 }
 
 model ExternalDispatch {
+  priorDayReview Boolean @default(false)
   sendToken String?
   leaseUntil DateTime?
   needsReview Boolean @default(false)

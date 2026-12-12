@@ -19,6 +19,7 @@ export default async function DeliverPage({ params }: { params: Promise<{ store:
 
   if (
     !order ||
+    order.priorDayReview ||
     order.held ||
     order.isInvoiced ||
     order.scheduledDate > new Date(vancouverTodayKey()) ||

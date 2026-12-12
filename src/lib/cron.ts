@@ -1,4 +1,5 @@
 import cron from "node-cron";
+import { deliveryRetentionBoundary } from "./vancouverDate";
 import { Prisma } from "@prisma/client";
 import { prisma } from "./db";
 import { IN_FLIGHT_STEP } from "./externalDispatchStatus";
@@ -41,11 +42,11 @@ export function initCronJobs() {
       { timezone: DELIVERY_TIME_ZONE },
     );
 
-    // Run every day at 2:00 AM to purge old invoiced records (3-month retention).
+    // Run every day at 2:00 AM to purge old invoiced records (two calendar months).
     // On Vercel this timer would never fire (instances are frozen between
     // requests), so the /api/cron/purge route + Vercel Cron handles it there.
     cron.schedule("0 2 * * *", async () => {
-      console.log("[CRON] Running 3-month data cleanup...");
+      console.log("[CRON] Running two-month delivery cleanup...");
       await purgeOldInvoicedOrders();
     });
   }
@@ -817,6 +818,7 @@ export async function releaseDueSpokeDispatches(
       store: { isActive: true },
       provider: "SPOKE",
       status: "SCHEDULED",
+      priorDayReview: false,
       needsReview: false,
       holdState: null,
       sendToken: null,
@@ -926,9 +928,11 @@ export async function releaseDueSpokeDispatches(
 
 const PURGE_BATCH_SIZE = 500;
 
-export async function purgeOldInvoicedOrders() {
-  const cutoff = new Date();
-  cutoff.setUTCMonth(cutoff.getUTCMonth() - 3);
+export async function purgeOldInvoicedOrders(now = new Date()) {
+  const { serviceDay, cutoff } = deliveryRetentionBoundary(now);
+  // Read notification retention is independent of delivery retention.
+  const noticeCutoff = new Date(now);
+  noticeCutoff.setUTCMonth(noticeCutoff.getUTCMonth() - 3);
   const progress = {
     orders: { attempted: 0, committed: 0, failed: 0, cursor: "" },
     dispatches: { attempted: 0, committed: 0, failed: 0, cursor: "" },
@@ -943,7 +947,9 @@ export async function purgeOldInvoicedOrders() {
         const size = await prisma.$transaction(async (tx) => {
           const page = { select: { id: true }, orderBy: { id: "asc" as const }, take: PURGE_BATCH_SIZE };
           const id = { gt: stats.cursor };
+          const eligible = { priorDayReview: false, scheduledDate: { lt: serviceDay } };
           const settled = {
+            ...eligible,
             isInvoiced: true,
             held: false,
             completedAt: { lt: cutoff },
@@ -958,6 +964,7 @@ export async function purgeOldInvoicedOrders() {
             },
           };
           const closed = {
+            ...eligible,
             needsReview: false,
             holdState: null,
             sendToken: null,
@@ -970,6 +977,7 @@ export async function purgeOldInvoicedOrders() {
                     "CANCEL_CLEANUP_FAILED",
                     "SENDING",
                     "WITHDRAWAL_UNCONFIRMED",
+                    "HOLD_WITHDRAWN",
                   ],
                 },
               },
@@ -979,7 +987,7 @@ export async function purgeOldInvoicedOrders() {
           };
           const old = {
             orderId: null,
-            createdAt: { lt: cutoff },
+            createdAt: { lt: noticeCutoff },
             isRead: true,
             OR: [{ incidentKey: null }, { resolvedAt: { not: null } }],
           };

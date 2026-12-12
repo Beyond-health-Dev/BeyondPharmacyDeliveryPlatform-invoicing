@@ -26,6 +26,7 @@ async function seed() {
     ["mobile1", "ASSIGNED", "Long test patient with an unusually long name for a narrow screen"],
     ["mobile2", "IN_TRANSIT", "Proof mobile"],
     ["oldcancel", "CANCELLED", "Older cancellation"],
+    ["review-old", "ASSIGNED", "Prior review fixture"],
   ]) {
     const data = {
       ...order,
@@ -33,6 +34,7 @@ async function seed() {
       deliveryAddress: "Unit 102 Example Street " + id,
       status,
       patientName,
+      ...(id === "review-old" ? { priorDayReview: true, scheduledDate: new Date("2024-04-01") } : {}),
       cancelledAt: status === "CANCELLED" ? new Date(Date.now() - 90000000) : null,
     };
     if (!(await db.order.updateMany({ where: { id }, data })).count) await db.order.create({ data });
@@ -98,6 +100,8 @@ async function main() {
         assert.ok(w <= width, path + " width " + w + " exceeds " + width);
       }
     }
+    await go(p, "/surrey/deliveries");
+    assert.equal(await p.getByText("Prior review fixture").count(), 0);
     await go(p, "/surrey/deliver/mobile2");
     await p.locator("textarea").first().fill("Demo receipt note");
     await p.getByRole("button", { name: "Mark as Delivered" }).click();
@@ -132,13 +136,21 @@ async function main() {
       .waitFor({ state: "hidden" });
     assert.equal(polls.length, 1, "M22 reconnect once");
     await go(a, "/surrey/orders?limit=2");
-    await a.getByRole("link", { name: "Next orders" }).click();
+    const nextOrders = a.getByRole("link", { name: "Next orders" });
+    assert.match(await nextOrders.getAttribute("href"), /[?&]cursor=/);
+    console.log("Orders navigation has a cursor");
+    await nextOrders.click();
     await a.waitForURL((u) => u.searchParams.has("cursor"));
     const all = () => a.locator('nav[aria-label="Filter orders by status"] a').first().innerText();
     const count = await all();
     await a.getByRole("link", { name: "Failed", exact: true }).click();
     await a.waitForURL("**/orders?status=FAILED");
     assert.equal(await all(), count);
+    await a.getByRole("link", { name: "Prior-day review" }).click();
+    await a.waitForURL("**/orders?status=PRIOR_DAY_REVIEW");
+    const protectedRow = a.getByRole("row").filter({ hasText: "Prior review fixture" });
+    await protectedRow.getByText(/Prior-day review · Read only/).waitFor();
+    assert.equal(await protectedRow.getByRole("button").count(), 0);
     await go(a, "/surrey/orders?status=CANCELLED");
     await a.getByText("Older cancellation").first().waitFor();
     await go(a, "/surrey/orders/new");

@@ -237,6 +237,7 @@ export async function sweep(now = new Date()) {
   );
   const rows = await prisma.externalDispatch.findMany({
     where: {
+      priorDayReview: false,
       store: { isActive: true },
       provider: "SPOKE",
       AND: [

@@ -65,7 +65,7 @@ export async function PATCH(
     .digest("hex");
   if (await prisma.deliveryEvent.findUnique({ where: { orderId_command: { orderId: id, command } } }))
     return NextResponse.json({ id, replayed: true });
-  if (order.held || order.revision !== body.revision || !status || (order.isInvoiced && !body.restart))
+  if (order.priorDayReview || order.held || order.revision !== body.revision || !status || (order.isInvoiced && !body.restart))
     return stale();
   const today = new Date(vancouverTodayKey());
   if (driver && order.scheduledDate > today) return stale();
@@ -259,6 +259,7 @@ export async function DELETE(
 
   if (
     req.headers.get("if-match") !== String(order.revision) ||
+    order.priorDayReview ||
     order.held ||
     ["PICKED_UP", "IN_TRANSIT"].includes(order.status)
   )

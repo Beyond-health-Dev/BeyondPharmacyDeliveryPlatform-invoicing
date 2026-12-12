@@ -45,6 +45,12 @@ afterEach(() => {
 });
 
 describe("releaseDueSpokeDispatches", () => {
+  it("excludes a protected historical stop even if a job is replayed for its service day", async () => {
+    waiting("prior-day", "2026-11-23", { priorDayReview: true });
+    expect(await release()).toBe(0);
+    expect(sentKeys()).toEqual([]);
+  });
+
   it("sends each due order with its own key and delivery date", async () => {
     waiting("order-today");
     waiting("order-overdue", "2026-11-22");

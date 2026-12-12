@@ -57,6 +57,7 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ sto
         status: { in: confirmPickup ? ["ASSIGNED", "PICKED_UP", "IN_TRANSIT"] : ["PICKED_UP", "IN_TRANSIT"] },
         isInvoiced: false,
         held: false,
+        priorDayReview: false,
       };
       const rows = await tx.order.findMany({ where, select: { id: true, status: true, attemptCount: true } });
       if (rows.length !== items.length) {

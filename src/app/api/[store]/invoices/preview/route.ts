@@ -53,6 +53,7 @@ export async function GET(req: NextRequest, { params }: { params: Promise<{ stor
     where: {
       storeId: store.id,
       status: { in: ["DELIVERED", "FAILED"] },
+      priorDayReview: false,
       isInvoiced: false,
       held: false,
       scheduledDate: {

@@ -38,6 +38,7 @@ const FILTER_KEYS = new Set([
   "sendToken",
   "holdState",
   "needsReview",
+  "priorDayReview",
   "unassignedId",
   "aliases",
   "lastEventAt",
@@ -217,6 +218,7 @@ export function addRow(fields: Partial<ExternalDispatch> = {}): ExternalDispatch
   const id = fields.id ?? `d${nextId++}`;
   const row: ExternalDispatch = {
     id,
+    priorDayReview: false,
     idempotencyKey: `key-${id}`,
     provider: "SPOKE",
     status: "PENDING",

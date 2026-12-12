@@ -149,3 +149,23 @@ export function deliveryDayRange(dateParam: string | undefined, now: Date = new 
     nextDayStart: new Date(`${addDaysToDateKey(selectedKey, 1)}T00:00:00.000Z`),
   };
 }
+
+/** Keep the entire anniversary day. Service dates use UTC keys, but completion
+ * times are instants. Clamp shorter months before finding local midnight. */
+export function deliveryRetentionBoundary(now: Date) {
+  const [year, month, day] = vancouverTodayKey(now).split("-").map(Number);
+  const target = month - 1 - 2;
+  const lastDay = new Date(Date.UTC(year, target + 1, 0)).getUTCDate();
+  const serviceDay = new Date(Date.UTC(year, target, Math.min(day, lastDay)));
+  // 08:00 UTC falls at 00:00 or 01:00 in Vancouver, before any spring shift.
+  const offset = new Intl.DateTimeFormat("en-CA", {
+    timeZone: DELIVERY_TIME_ZONE,
+    timeZoneName: "longOffset",
+  })
+    .formatToParts(new Date(+serviceDay + 8 * 3600000))
+    .find((part) => part.type === "timeZoneName")
+    ?.value.replace(/^GMT/, "");
+  if (!offset || !/^[+-]\d{2}:\d{2}$/.test(offset)) throw new Error("Vancouver midnight unavailable");
+  const cutoff = new Date(serviceDay.toISOString().slice(0, 10) + "T00:00:00" + offset);
+  return { serviceDay, cutoff };
+}

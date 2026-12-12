@@ -138,6 +138,7 @@ async function apply(prisma: Prisma.TransactionClient, event: unknown, fingerpri
         id: true,
         revision: true,
         lastEventAt: true,
+        priorDayReview: true,
         spokeStopId: true,
         aliases: true,
         unassignedId: true,
@@ -277,7 +278,12 @@ async function apply(prisma: Prisma.TransactionClient, event: unknown, fingerpri
     if (updated.count > 0) {
       // Alert the store once, the same way an in-house failed delivery does.
       // A replay of the same event finds the row already failed.
-      if (advanceStatus && mapped.status === "DELIVERY_FAILED" && dispatch.status !== "DELIVERY_FAILED") {
+      if (
+        !dispatch.priorDayReview &&
+        advanceStatus &&
+        mapped.status === "DELIVERY_FAILED" &&
+        dispatch.status !== "DELIVERY_FAILED"
+      ) {
         try {
           await prisma.notification.create({
             data: {

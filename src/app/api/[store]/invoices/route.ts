@@ -68,6 +68,7 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ sto
         where: {
           storeId: store.id,
           status: { in: ["DELIVERED", "FAILED"] },
+          priorDayReview: false,
           isInvoiced: false,
           held: false,
           scheduledDate: {
@@ -99,6 +100,7 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ sto
         where: {
           storeId: store.id,
           assignedDriverId: persistedDriverId,
+          priorDayReview: false,
           isInvoiced: false,
           held: false,
           OR: orders.map(({ id, revision, status, scheduledDate }) => ({

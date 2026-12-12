@@ -30,9 +30,11 @@ export const ORDER_STATUS_FILTERS = [
 const FILTER_PILLS = [
   ...ORDER_STATUS_FILTERS.map((key) => ({ key, label: key.charAt(0) + key.slice(1).toLowerCase().replaceAll("_", " ") })),
   ...ANCHOR_ORDER_FILTERS,
+  { key: "PRIOR_DAY_REVIEW", label: "Prior-day review" },
 ];
 
 export type SerializedOrder = {
+  priorDayReview?: boolean;
   needsReview?:boolean;revision?:number;isInvoiced?:boolean;deliveryNote?:string|null;held?:boolean;
   id: string;
   patientName: string;

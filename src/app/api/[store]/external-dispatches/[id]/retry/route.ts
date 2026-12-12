@@ -57,6 +57,9 @@ export async function POST(
   if (!dispatch || dispatch.storeId !== store.id || dispatch.provider !== "SPOKE") {
     return NextResponse.json({ error: "This Anchor order wasn't found. Refresh the page." }, { status: 404 });
   }
+  if (dispatch.priorDayReview) {
+    return NextResponse.json({ error: "Prior-day review is read only." }, { status: 409 });
+  }
 
   if (
     dispatch.needsReview ||

@@ -1,6 +1,14 @@
 # Delivery remediation and release checks
 
-The integrated change is the head of draft 8. Review the eight drafts in order. Check the whole range from 2f92b25 before release. Earlier drafts are intermediate dependencies and are unsuitable for independent deployment.
+Review the combined change from 2f92b25, including the cutover safeguards added during integration. Only the combined application and its matching migrations are deployable.
+
+## Prior-day review and retention
+
+The one-time migration sets aside open, unbilled in-house work and unresolved courier work before the Vancouver service day. Orders → Prior-day review is store-scoped and read only. The driver queue, automated alerts, resend, cancellation, billing and cleanup skip those records. Genuine late courier events still update history. Later carryovers follow normal operational rules. A hold keeps its original legacy text separately when the displayed reason requires confirmation.
+
+Both sides of a duplicate historical open pair keep their original profile, dates, assignment and status. A reserved number distinguishes the extra historical row. New work always uses slot zero. A conflicting current or settled pair stops migration. Investigate any changes in preflight counts before proceeding.
+
+The existing nightly purge keeps the full Vancouver date two calendar months earlier, clamping to month end. Both the service date and completion or resolution must be older. In-house deliveries require a finalized invoice and complete line snapshots. Courier records require confirmed closure with no outstanding hold, send or review. Invoice lines and totals survive. Read notifications keep their separate three-month rule. Review CleanupRun after the first scheduled run. Never invoke the live purge as a test.
 
 ## Before rollout
 

@@ -21,7 +21,7 @@ export async function lockProfile(tx: Tx, id: string, storeId: string) {
 }
 export async function pauseWork(tx: Tx, id: string, storeId: string, from: Date, until?: Date) {
   const scheduledDate = { gte: from, lt: until };
-  const scoped = { recurringOrderId: id, storeId, scheduledDate, isInvoiced: false };
+  const scoped = { priorDayReview: false, recurringOrderId: id, storeId, scheduledDate, isInvoiced: false };
   await tx.order.updateMany({
     where: { ...scoped, status: { in: ["PENDING", "ASSIGNED"] } },
     data: { status: "CANCELLED", held: true, cancelledAt: new Date() },
@@ -35,6 +35,7 @@ export async function pauseWork(tx: Tx, id: string, storeId: string, from: Date,
     where: {
       profileId: id,
       storeId,
+      priorDayReview: false,
       scheduledDate,
       holdState: null,
       status: { notIn: ["DELIVERED", "CANCELLED"] },

@@ -139,7 +139,9 @@ export default function OrdersList({
                           )}
                         </td>
                         <td className="px-6 py-4">
-                          {order.isExternal ? (
+                          {order.priorDayReview ? (
+                            <span className="text-xs font-medium text-muted">Prior-day review · Read only</span>
+                          ) : order.isExternal ? (
                             <ExternalDispatchActions
                               needsReview={order.needsReview}
                               dispatchId={order.externalDispatchId}

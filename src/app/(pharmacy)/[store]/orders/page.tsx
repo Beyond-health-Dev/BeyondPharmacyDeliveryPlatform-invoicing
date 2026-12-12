@@ -45,6 +45,7 @@ export default async function OrdersPage({
     deliveryAddress: true,
     deliveryCity: true,
     status: true,
+    priorDayReview: true,
     deliveryZoneName: true,
     priceAtCreation: true,
   } as const;
@@ -103,6 +104,7 @@ export default async function OrdersPage({
       deliveryZoneName: order.deliveryZoneName,
       priceAtCreation: order.priceAtCreation,
       status: order.status,
+      priorDayReview: order.priorDayReview,
       assignedDriverId: order.assignedDriverId,
       assignedDriverName: order.assignedDriver?.name || null,
       cancelledAt: order.cancelledAt?.toISOString() ?? null,
@@ -125,6 +127,7 @@ export default async function OrdersPage({
       deliveryZoneName: dispatch.deliveryZoneName,
       priceAtCreation: dispatch.priceAtCreation,
       status: dispatch.status,
+      priorDayReview: dispatch.priorDayReview,
       needsReview: dispatch.needsReview || !!dispatch.sendToken || !!dispatch.holdState,
       assignedDriverId: null,
       assignedDriverName: dispatch.selectedProviderUser?.name ?? "Anchor / Spoke",

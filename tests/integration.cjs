@@ -896,6 +896,82 @@ async function main() {
   assert.equal(refused.code, 409);
   assert.equal(calls.length, countBefore);
   evidence.push("H07 retry refused during withdrawal with no outbound create");
+  // Age both the service date and final disposition in Vancouver. A new
+  // resolution of an old stop must get the full retention interval too.
+  const retentionNow = new Date("2025-04-30T19:00:00Z");
+  const nearMidnight = new Date("2025-02-28T07:59:59.999Z");
+  const onBoundary = new Date("2025-02-28T08:00:00Z");
+  const prior = new Date("2025-02-27");
+  const closedStop = (changes) =>
+    db.externalDispatch.create({
+      data: {
+        ...copy,
+        idempotencyKey: crypto.randomUUID(),
+        deliveryAddress: crypto.randomUUID(),
+        status: "DELIVERED",
+        workflowStep: null,
+        holdState: null,
+        needsReview: false,
+        scheduledDate: prior,
+        resolvedAt: nearMidnight,
+        sendToken: null,
+        ...changes,
+      },
+    });
+  const eligibleStop = await closedStop({});
+  const preserved = await Promise.all([
+    closedStop({ resolvedAt: onBoundary }),
+    closedStop({ scheduledDate: new Date("2025-02-28") }),
+    closedStop({ resolvedAt: null }),
+    closedStop({ needsReview: true }),
+    closedStop({ holdState: "WITHDRAWAL_UNCONFIRMED" }),
+    closedStop({ status: "CANCELLED", workflowStep: "CANCEL_CLEANUP_FAILED" }),
+    closedStop({ status: "CANCELLED", workflowStep: "HOLD_WITHDRAWN" }),
+    closedStop({ priorDayReview: true }),
+    closedStop({ status: "DELIVERY_FAILED" }),
+  ]);
+  const backlogged = await closedStop({
+    priorDayReview: true,
+    status: "SUBMITTED",
+    submittedAt: prior,
+    nextCheckAt: null,
+    resolvedAt: null,
+  });
+  const beforeReview = calls.length;
+  await sweep(now);
+  assert.equal(await db.notification.count({ where: { incidentKey: "dispatch:" + backlogged.id } }), 0);
+  user = admin;
+  assert.equal((await req("external-dispatches/[id]/retry", "POST", {}, backlogged.id)).code, 409);
+  assert.equal((await req("external-dispatches/[id]", "DELETE", undefined, backlogged.id)).code, 409);
+  assert.equal(calls.length, beforeReview);
+  const unbilled = await db.order.create({ data: { ...legacy, deliveryAddress: crypto.randomUUID() } });
+  const priorInternal = await db.order.create({
+    data: {
+      ...legacy,
+      status: "ASSIGNED",
+      completedAt: null,
+      priorDayReview: true,
+      deliveryAddress: crypto.randomUUID(),
+      storeId: "S",
+      deliveryZoneId: "zS",
+      assignedDriverId: "dS",
+      createdById: "adminS",
+    },
+  });
+  user = driver;
+  assert.equal((await patch(priorInternal.id, 0, "PICKED_UP")).code, 409);
+  const cleanup = await clock.purgeOldInvoicedOrders(retentionNow);
+  assert.ok(cleanup.success);
+  assert.equal(await db.externalDispatch.count({ where: { id: eligibleStop.id } }), 0);
+  assert.equal(
+    await db.externalDispatch.count({
+      where: { id: { in: [...preserved, backlogged].map((row) => row.id) } },
+    }),
+    preserved.length + 1,
+  );
+  assert.equal(await db.order.count({ where: { id: { in: [unbilled.id, priorInternal.id] } } }), 2);
+  assert.ok((await clock.purgeOldInvoicedOrders(retentionNow)).success);
+  evidence.push("Two calendar months verified with protected records, blocked actions and silent backlog");
   console.log(evidence.join("\n"));
 
   console.log("PostgreSQL route checks passed");
