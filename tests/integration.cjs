@@ -31,6 +31,28 @@ async function main(){
   }
   await db.deliveryZone.upsert({where:{id:'z'+id},create:{id:'z'+id,storeId:id,name:'Test',price:12},update:{}})
  }
+  const admin=await db.user.findUniqueOrThrow({where:{id:'adminS'}})
+ const driver=await db.user.findUniqueOrThrow({where:{id:'dS'}})
+ user=admin
+ for(const [route,method] of [['patients','GET'],['orders','GET'],['zones','POST'],['invoices','POST'],['notifications','GET'],['recurring/generate','POST'],['users','POST']]){
+  const out=await req(route,method,undefined,undefined,'abbotsford')
+  assert.ok([401,403].includes(out.code),'C02 '+route+' '+out.code)
+ }
+ const created=await req('users','POST',{name:'Limited',email:crypto.randomUUID()+'@example.invalid',password:'fictional-demo',role:'PHARMACY_ADMIN'})
+ assert.equal((await db.user.findUniqueOrThrow({where:{id:created.data.id}})).storeId,'S','C03')
+ assert.equal((await req('users','PATCH',{userId:'adminA',password:'not-for-live'})).code,404)
+ assert.equal((await db.user.update({where:{id:created.data.id},data:{isActive:false}})).authVersion,1,'H22')
+ user=driver
+ assert.equal((await req('orders','GET')).code,401,'C01')
+ user=admin
+ const clock=require('../src/lib/cron.ts')
+ const {dayStart,dateKey,dayOfWeek}=clock.getVancouverDeliveryDateInfo()
+ const profile={storeId:'A',deliveryZoneId:'zA',patientName:'Test profile',deliveryAddress:'Example',deliveryCity:'Example',deliveryPostalCode:'V1V 1V1',activeDays:JSON.stringify([dayOfWeek]),createdById:'adminA',isOnHold:true,holdEnd:new Date(0)}
+ const other=await db.recurringOrder.create({data:profile})
+ assert.equal((await req('recurring/generate','POST')).code,200)
+ assert.equal((await db.recurringOrder.findUniqueOrThrow({where:{id:other.id}})).isOnHold,true,'H01')
+ assert.equal(calls.length,0)
+ assert.equal((await clock.purgeOldInvoicedOrders()).success,true,'M26')
  // CHECKS
  console.log('PostgreSQL route checks passed')
 }

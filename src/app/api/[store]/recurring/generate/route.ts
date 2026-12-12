@@ -18,6 +18,7 @@ export async function POST(
   const result = await generateRecurringOrders(new Date(), {
     // Shorter budget: an admin is waiting on this response, and the returned
     // message guides a follow-up click. Auto-continuation is the cron's job.
+    storeId:access.store.id,
     timeBudgetMs: 50_000,
     // Stalled-dispatch alerts only fire on the first 6 AM cron leg — repeated
     // manual clicks must not duplicate them.

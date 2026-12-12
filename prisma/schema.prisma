@@ -28,6 +28,7 @@ model Store {
 }
 
 model User {
+  authVersion Int @default(0)
   id           String   @id @default(cuid())
   email        String   @unique
   passwordHash String
@@ -243,8 +244,10 @@ model InvoiceLineItem {
   id          String  @id @default(cuid())
   invoiceId   String
   invoice     Invoice @relation(fields: [invoiceId], references: [id])
-  orderId     String
-  order       Order   @relation(fields: [orderId], references: [id])
+  orderId     String?
+  order       Order? @relation(fields: [orderId], references: [id], onDelete: SetNull)
+  serviceDate DateTime?
+  recipient String?
   description String
   amount      Float
 
@@ -295,6 +298,7 @@ model ExternalPlan {
 }
 
 model ExternalDispatch {
+  resolvedAt DateTime?
   // Preserve deprecated columns until retention review.
   hasFridgeItem Boolean @default(false) @ignore
   fridgeItemNote String? @ignore
@@ -379,4 +383,12 @@ model Reminder {
   // Serves the daily popup lookup (open reminders due on/before today).
   @@index([storeId, completedAt, remindOn])
   @@index([sourceReminderId])
+}
+
+model CleanupRun {
+ id String @id @default(cuid())
+ startedAt DateTime @default(now())
+ finishedAt DateTime?
+ state String @default("RUNNING")
+ progress Json
 }

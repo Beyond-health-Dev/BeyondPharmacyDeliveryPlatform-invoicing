@@ -1,3 +1,4 @@
+import { requireStoreAdmin } from "@/lib/storeAccess";
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/db";
 import { auth } from "@/lib/auth";
@@ -33,6 +34,7 @@ export async function PATCH(
     return NextResponse.json({ error: "Order not found" }, { status: 404 });
   }
 
+  if (session.user.role==="DRIVER" && (session.user.storeId!==store.id || order.assignedDriverId!==session.user.id || "assignedDriverId" in body || !["PICKED_UP","IN_TRANSIT","FAILED","DELIVERED"].includes(body.status))) return NextResponse.json({error:"Assignment changed"},{status:403});
   const updateData: Record<string, unknown> = {};
 
   const VALID_STATUSES = [
@@ -206,10 +208,9 @@ export async function DELETE(
     return NextResponse.json({ error: "Store not found" }, { status: 404 });
   }
 
-  const session = await auth();
-  if (!session?.user || session.user.role !== "PHARMACY_ADMIN") {
-    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
-  }
+  const access = await requireStoreAdmin(store);
+  if (access.error) return access.error;
+  const {session} = access;
 
   if (session.user.storeId && session.user.storeId !== store.id) {
     return NextResponse.json({ error: "Forbidden" }, { status: 403 });
@@ -223,6 +224,7 @@ export async function DELETE(
     return NextResponse.json({ error: "Order not found" }, { status: 404 });
   }
 
+  if(order.isInvoiced) return NextResponse.json({error:"Invoiced delivery cannot be removed"},{status:409});
   // Guard: completed orders must be invoiced before deletion
   if ((order.status === "DELIVERED" || order.status === "FAILED") && !order.isInvoiced) {
     return NextResponse.json(
@@ -273,12 +275,7 @@ export async function DELETE(
     );
   }
 
-  // Cooldown passed — permanently delete (cascade related records)
-  await prisma.$transaction(async (tx) => {
-    await tx.notification.deleteMany({ where: { orderId: id } });
-    await tx.invoiceLineItem.deleteMany({ where: { orderId: id } });
-    await tx.order.delete({ where: { id, storeId: store.id } });
-  });
-
+  const deleted=await prisma.order.deleteMany({where:{id,storeId:store.id,status:"CANCELLED",updatedAt:order.updatedAt,isInvoiced:false,invoiceLineItems:{none:{}}}});
+  if (!deleted.count) return NextResponse.json({error:"Delivery changed or linked to an invoice"},{status:409});
   return NextResponse.json({ message: "Order permanently deleted." });
 }

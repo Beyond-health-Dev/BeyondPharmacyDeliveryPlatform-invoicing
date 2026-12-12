@@ -23,7 +23,7 @@ export async function POST(
     return NextResponse.json({ error: "Only drivers can use batch deliver" }, { status: 403 });
   }
 
-  if (session.user.storeId && session.user.storeId !== store.id) {
+  if (session.user.storeId !== store.id) {
     return NextResponse.json({ error: "Forbidden" }, { status: 403 });
   }
 

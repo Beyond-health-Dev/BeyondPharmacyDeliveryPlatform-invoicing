@@ -174,7 +174,7 @@ async function alertCancelIncomplete(dispatch: ExternalDispatch) {
       },
     });
   } catch (err) {
-    console.error("[SPOKE] Failed to record cancel-incomplete notification:", err);
+    console.error("[SPOKE] Failed to record cancel-incomplete notification:", err instanceof Error ? err.name : "OperationError");
   }
 }
 
@@ -263,7 +263,7 @@ async function withdrawStopAfterCancel(
     // Already gone at Spoke is the outcome we wanted.
     removed = err instanceof SpokeDispatchError && err.upstreamStatus === 404;
     if (!removed) {
-      console.warn(`[SPOKE] Could not remove the stop of cancelled order ${dispatch.id}:`, err);
+      console.warn(`[SPOKE] Could not remove the stop of cancelled order ${dispatch.id}:`, err instanceof Error ? err.name : "OperationError");
     }
   }
 
@@ -294,7 +294,7 @@ async function withdrawStopAfterCancel(
       alert = flagged.count > 0;
     }
   } catch (err) {
-    console.error(`[SPOKE] Failed to record the stop of cancelled order ${dispatch.id}:`, err);
+    console.error(`[SPOKE] Failed to record the stop of cancelled order ${dispatch.id}:`, err instanceof Error ? err.name : "OperationError");
   }
 
   if (alert) await alertCancelIncomplete(dispatch);
@@ -487,7 +487,7 @@ export async function dispatchOrderToSpoke(
         });
         marked = failed.count > 0;
       } catch (auditError) {
-        console.warn("[SPOKE] Failed to update dispatch failure audit:", auditError);
+        console.warn("[SPOKE] Failed to update dispatch failure audit:", auditError instanceof Error ? auditError.name : "OperationError");
         throw spokeError;
       }
 
@@ -530,7 +530,7 @@ async function flagCancelledStopMayExist(dispatch: ExternalDispatch): Promise<Ex
     });
     alert = flagged.count > 0;
   } catch (err) {
-    console.error(`[SPOKE] Failed to flag cancelled order ${dispatch.id}:`, err);
+    console.error(`[SPOKE] Failed to flag cancelled order ${dispatch.id}:`, err instanceof Error ? err.name : "OperationError");
   }
   if (alert) await alertCancelIncomplete(dispatch);
   return reread(dispatch);

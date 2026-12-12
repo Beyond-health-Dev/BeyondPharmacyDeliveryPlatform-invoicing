@@ -1,6 +1,6 @@
+import { requireStoreAdmin } from "@/lib/storeAccess";
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/db";
-import { auth } from "@/lib/auth";
 import { resolveStore } from "@/lib/store";
 
 export async function PATCH(
@@ -13,10 +13,9 @@ export async function PATCH(
     return NextResponse.json({ error: "Store not found" }, { status: 404 });
   }
 
-  const session = await auth();
-  if (!session?.user || session.user.role !== "PHARMACY_ADMIN") {
-    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
-  }
+  const access = await requireStoreAdmin(store);
+  if (access.error) return access.error;
+
 
   // Verify zone belongs to store
   const existing = await prisma.deliveryZone.findUnique({ where: { id, storeId: store.id } });

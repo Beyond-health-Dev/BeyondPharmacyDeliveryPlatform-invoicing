@@ -1,5 +1,5 @@
+import { requireStoreAdmin } from "@/lib/storeAccess";
 import { NextRequest, NextResponse } from "next/server";
-import { auth } from "@/lib/auth";
 import {
   getGoogleMapsApiKey,
   getGooglePlacesFailure,
@@ -22,10 +22,9 @@ export async function GET(
       return NextResponse.json({ error: "Store not found" }, { status: 404 });
     }
 
-    const session = await auth();
-    if (!session?.user || session.user.role !== "PHARMACY_ADMIN") {
-      return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
-    }
+    const access = await requireStoreAdmin(store);
+  if (access.error) return access.error;
+
 
     const placeId = req.nextUrl.searchParams.get("placeId")?.trim() || "";
     const sessionToken = req.nextUrl.searchParams.get("sessionToken")?.trim() || "";

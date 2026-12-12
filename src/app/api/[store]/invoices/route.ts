@@ -1,6 +1,6 @@
+import { requireStoreAdmin } from "@/lib/storeAccess";
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/db";
-import { auth } from "@/lib/auth";
 import { resolveStore } from "@/lib/store";
 import { invoiceNumberPrefix } from "@/lib/vancouverDate";
 
@@ -14,10 +14,9 @@ export async function POST(
     return NextResponse.json({ error: "Store not found" }, { status: 404 });
   }
 
-  const session = await auth();
-  if (!session?.user || session.user.role !== "PHARMACY_ADMIN") {
-    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
-  }
+  const access = await requireStoreAdmin(store);
+  if (access.error) return access.error;
+  const {session} = access;
 
   const { periodStart, periodEnd, driverId } = await req.json();
 
@@ -107,7 +106,7 @@ export async function POST(
           storeId: store.id,
           lineItems: {
             create: orders.map((order) => ({
-              orderId: order.id,
+              orderId: order.id, serviceDate:order.scheduledDate, recipient:order.patientName,
               description: `${order.status === "FAILED" ? "Attempted delivery" : "Delivery"} to ${order.deliveryAddress}, ${order.deliveryCity} (${order.deliveryZoneName})`,
               amount: order.priceAtCreation,
             })),

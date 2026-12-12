@@ -185,7 +185,7 @@ export async function POST(req: NextRequest) {
           },
         });
       } catch (notifyErr) {
-        console.error("[SPOKE] Failed to record cancelled-but-active notification:", notifyErr);
+        console.error("[SPOKE] Failed to record cancelled-but-active notification:", notifyErr instanceof Error ? notifyErr.name : "OperationError");
       }
       return NextResponse.json({ ok: true, matched: 1, cancelledHere: true });
     }
@@ -224,7 +224,7 @@ export async function POST(req: NextRequest) {
             },
           });
         } catch (notifyErr) {
-          console.error("[SPOKE] Failed to record failed-delivery notification:", notifyErr);
+          console.error("[SPOKE] Failed to record failed-delivery notification:", notifyErr instanceof Error ? notifyErr.name : "OperationError");
         }
       }
 

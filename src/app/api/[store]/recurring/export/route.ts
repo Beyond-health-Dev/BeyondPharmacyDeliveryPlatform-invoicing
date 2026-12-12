@@ -1,5 +1,5 @@
+import { requireStoreAdmin } from "@/lib/storeAccess";
 import { NextRequest, NextResponse } from "next/server";
-import { auth } from "@/lib/auth";
 import { prisma } from "@/lib/db";
 import { getVancouverDeliveryDateInfo, isRecurringScheduleDue } from "@/lib/cron";
 import { hasRecurringSkipForDate, isVacationHoldActive } from "@/lib/recurringHolds";
@@ -90,10 +90,9 @@ export async function GET(
     return NextResponse.json({ error: "Store not found" }, { status: 404 });
   }
 
-  const session = await auth();
-  if (!session?.user || session.user.role !== "PHARMACY_ADMIN") {
-    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
-  }
+  const access = await requireStoreAdmin(store);
+  if (access.error) return access.error;
+  const {session} = access;
 
   if (session.user.storeId && session.user.storeId !== store.id) {
     return NextResponse.json({ error: "Forbidden" }, { status: 403 });

@@ -18,7 +18,7 @@ export async function GET(
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
 
-  if (session.user.storeId && session.user.storeId !== store.id) {
+  if (session.user.storeId !== store.id) {
     return NextResponse.json({ error: "Forbidden" }, { status: 403 });
   }
 

@@ -27,7 +27,7 @@ const FILTER_KEYS = new Set([
   "status",
   "spokeStopId",
   "workflowStep",
-  "storeId",
+  "storeId","store",
   "scheduledDate",
   "updatedAt",
   "OR",
@@ -59,6 +59,8 @@ function checkFilter(where: Record<string, unknown>) {
 
 function matches(row: ExternalDispatch, where: Record<string, unknown>): boolean {
   return Object.entries(where).every(([key, filter]) => {
+    if(filter===undefined) return true;
+    if(key==="store")return (filter as {isActive:boolean}).isActive;
     if (key === "OR") {
       return (filter as Array<Record<string, unknown>>).some((branch) => matches(row, branch));
     }
@@ -206,7 +208,7 @@ export function addRow(fields: Partial<ExternalDispatch> = {}): ExternalDispatch
     lastWebhookEventType: null,
     trackingLink: null,
     deliveredAt: null,
-    failedAt: null,
+    resolvedAt:null, failedAt: null,
     errorMessage: null,
     storeId: STORE.id,
     createdById: "admin_1",

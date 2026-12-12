@@ -1,6 +1,6 @@
+import { requireStoreAdmin } from "@/lib/storeAccess";
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/db";
-import { auth } from "@/lib/auth";
 import { resolveStore } from "@/lib/store";
 import bcrypt from "bcryptjs";
 
@@ -14,10 +14,9 @@ export async function DELETE(
     return NextResponse.json({ error: "Store not found" }, { status: 404 });
   }
 
-  const session = await auth();
-  if (!session?.user || session.user.role !== "PHARMACY_ADMIN") {
-    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
-  }
+  const access = await requireStoreAdmin(store);
+  if (access.error) return access.error;
+  const {session} = access;
 
   const { userId } = await req.json();
   if (!userId) {
@@ -81,10 +80,9 @@ export async function PATCH(
     return NextResponse.json({ error: "Store not found" }, { status: 404 });
   }
 
-  const session = await auth();
-  if (!session?.user || session.user.role !== "PHARMACY_ADMIN") {
-    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
-  }
+  const access = await requireStoreAdmin(store);
+  if (access.error) return access.error;
+
 
   const { userId, password } = await req.json();
 
@@ -106,7 +104,7 @@ export async function PATCH(
   }
 
   // For drivers, verify they belong to this store
-  if (user.role === "DRIVER" && user.storeId !== store.id) {
+  if (user.storeId !== store.id && !(user.role==="PHARMACY_ADMIN" && !user.storeId && !access.session.user.storeId)) {
     return NextResponse.json({ error: "User not found in this store" }, { status: 404 });
   }
 
@@ -130,14 +128,14 @@ export async function POST(
     return NextResponse.json({ error: "Store not found" }, { status: 404 });
   }
 
-  const session = await auth();
-  if (!session?.user || session.user.role !== "PHARMACY_ADMIN") {
-    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
-  }
+  const access = await requireStoreAdmin(store);
+  if (access.error) return access.error;
 
-  const { name, email, password, role, phone } = await req.json();
 
-  if (!name || !email || !password || !role) {
+  const { name, email, password, role, phone, globalAdmin } = await req.json();
+
+  if (globalAdmin && (access.session.user.storeId || role!=="PHARMACY_ADMIN")) return NextResponse.json({error:"Global admin required"},{status:403});
+  if (!name || !email || !password || !["DRIVER","PHARMACY_ADMIN"].includes(role)) {
     return NextResponse.json({ error: "All fields required" }, { status: 400 });
   }
 
@@ -155,7 +153,7 @@ export async function POST(
       passwordHash,
       role,
       phone: phone || null,
-      storeId: role === "DRIVER" ? store.id : null,
+      storeId: globalAdmin===true ? null : store.id,
     },
   });
 

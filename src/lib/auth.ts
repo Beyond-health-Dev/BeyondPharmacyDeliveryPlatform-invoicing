@@ -30,6 +30,7 @@ export const { handlers, signIn, signOut, auth } = NextAuth({
 
         return {
           id: user.id,
+          authVersion: user.authVersion,
           email: user.email,
           name: user.name,
           role: user.role,
@@ -44,8 +45,19 @@ export const { handlers, signIn, signOut, auth } = NextAuth({
       if (user) {
         token.role = (user as { role: string }).role;
         token.id = user.id;
+        token.authVersion = user.authVersion;
         token.storeId = (user as { storeId?: string | null }).storeId || null;
         token.storeSlug = (user as { storeSlug?: string | null }).storeSlug || null;
+      }
+      if (!user) {
+        if (typeof token.id !== "string") return null;
+        const current=await prisma.user.findUnique({where:{id:token.id}, select:{
+          isActive:true,role:true,storeId:true,authVersion:true,store:{select:{isActive:true,slug:true}}
+        }});
+        if (!current?.isActive || current.authVersion !== (token.authVersion ?? 0) ||
+          current.role !== token.role || current.storeId !== token.storeId ||
+          (current.storeId && !current.store?.isActive) || (current.role === "DRIVER" && !current.storeId)) return null;
+        token.storeSlug=current.store?.slug??null;
       }
       return token;
     },
