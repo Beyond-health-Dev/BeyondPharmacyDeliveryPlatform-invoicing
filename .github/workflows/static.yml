@@ -1,38 +1,38 @@
-# Build and verify the Next.js application
-name: Build
-
+name: Delivery verification
 on:
   push:
-    branches: ["master"]
+    branches: ["claude/pharmacy-delivery-app-oMUXc"]
   pull_request:
-    branches: ["master"]
-
+permissions:
+  contents: read
 jobs:
-  build:
+  verify:
     runs-on: ubuntu-latest
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-
-      - name: Setup Node.js
-        uses: actions/setup-node@v4
-        with:
-          node-version: "20"
-          cache: "npm"
-
-      - name: Install dependencies
-        run: npm ci
-
-      - name: Generate Prisma Client
-        run: npx prisma generate
-
-      - name: Lint
-        run: npm run lint
-
-      - name: Build
-        run: npm run build
+    services:
+      postgres:
+        image: postgres:16
         env:
-          # Provide dummy values for build-time only (not used at runtime)
-          DATABASE_URL: "postgresql://dummy:dummy@localhost:5432/dummy"
-          DIRECT_URL: "postgresql://dummy:dummy@localhost:5432/dummy"
-          AUTH_SECRET: "build-time-secret"
+          POSTGRES_USER: delivery_test
+          POSTGRES_PASSWORD: fixture
+        ports: ["5432:5432"]
+        options: --health-cmd "pg_isready -U delivery_test" --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      DATABASE_URL: postgresql://delivery_test:fixture@127.0.0.1:5432/postgres
+      DIRECT_URL: postgresql://delivery_test:fixture@127.0.0.1:5432/postgres
+      AUTH_SECRET: isolated-fixture-only
+      TZ: America/Vancouver
+      VERCEL: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npx prisma generate
+      - run: npm run db:deploy
+      - run: npm run test:db
+      - run: npx prisma migrate diff --from-url "$DATABASE_URL" --to-schema-datamodel prisma/schema.prisma --exit-code
+      - run: bash tests/upgrade.sh
+      - run: npm run verify
+      - run: npm run build

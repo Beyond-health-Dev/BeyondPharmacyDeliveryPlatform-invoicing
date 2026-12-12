@@ -4,12 +4,15 @@
   "private": true,
   "scripts": {
     "dev": "next dev",
-    "build": "prisma generate && prisma migrate deploy && next build",
+    "build": "prisma generate && next build --webpack",
     "start": "next start",
     "lint": "eslint",
     "test": "vitest run",
     "seed": "npx tsx prisma/seed.ts",
-    "recurring:dedupe": "npx tsx scripts/recurring-dedupe.ts"
+    "recurring:dedupe": "npx tsx scripts/recurring-dedupe.ts",
+    "db:deploy": "prisma migrate deploy",
+    "verify": "npm run lint && next typegen && tsc --noEmit && npm test",
+    "test:db": "tsx tests/integration.cjs"
   },
   "prisma": {
     "seed": "npx tsx prisma/seed.ts"
@@ -37,6 +40,8 @@
     "@types/react-dom": "^19",
     "eslint": "^9",
     "eslint-config-next": "16.2.9",
+    "playwright": "^1.56.1",
+    "prettier": "^3.6.2",
     "prisma": "^6.19.2",
     "tailwindcss": "^4",
     "tsx": "^4.21.0",

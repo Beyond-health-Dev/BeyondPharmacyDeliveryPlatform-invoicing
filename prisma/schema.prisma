@@ -108,6 +108,10 @@ model DeliveryZone {
 }
 
 model RecurringOrder {
+  // Preserve deprecated columns until retention review.
+  hasFridgeItem Boolean @default(false) @ignore
+  fridgeItemNote String? @ignore
+
   id                      String       @id @default(cuid())
   patientId               String?
   patient                 Patient?     @relation(fields: [patientId], references: [id])
@@ -164,6 +168,12 @@ model RecurringOrderSkip {
 }
 
 model Order {
+  // Preserve deprecated columns until retention review.
+  hasFridgeItem Boolean @default(false) @ignore
+  fridgeItemNote String? @ignore
+  fridgeCheckedAt DateTime? @ignore
+  fridgeCheckedById String? @ignore
+
   id                 String          @id @default(cuid())
   idempotencyKey     String?         @unique
   patientId          String?
@@ -285,6 +295,12 @@ model ExternalPlan {
 }
 
 model ExternalDispatch {
+  // Preserve deprecated columns until retention review.
+  hasFridgeItem Boolean @default(false) @ignore
+  fridgeItemNote String? @ignore
+  fridgeCheckedAt DateTime? @ignore
+  fridgeCheckedById String? @ignore
+
   id                     String        @id @default(cuid())
   idempotencyKey         String        @unique
   provider               String
