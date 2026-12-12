@@ -1,13 +1,12 @@
+import { review, cents } from "@/lib/billing";
+import { validDay } from "@/lib/vancouverDate";
 import { requireStoreAdmin } from "@/lib/storeAccess";
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/db";
 import { resolveStore } from "@/lib/store";
 import { invoiceNumberPrefix } from "@/lib/vancouverDate";
 
-export async function POST(
-  req: NextRequest,
-  { params }: { params: Promise<{ store: string }> }
-) {
+export async function POST(req: NextRequest, { params }: { params: Promise<{ store: string }> }) {
   const { store: storeSlug } = await params;
   const store = await resolveStore(storeSlug);
   if (!store) {
@@ -16,21 +15,17 @@ export async function POST(
 
   const access = await requireStoreAdmin(store);
   if (access.error) return access.error;
-  const {session} = access;
+  const { session } = access;
 
-  const { periodStart, periodEnd, driverId } = await req.json();
+  const { periodStart, periodEnd, driverId, digest } = await req.json().catch(() => ({}));
 
-  if (!periodStart || !periodEnd) {
-    return NextResponse.json(
-      { error: "periodStart and periodEnd are required" },
-      { status: 400 }
-    );
+  if (!validDay(periodStart) || !validDay(periodEnd) || periodStart > periodEnd) {
+    return NextResponse.json({ error: "periodStart and periodEnd are required" }, { status: 400 });
   }
-  if (!driverId) {
-    return NextResponse.json(
-      { error: "driverId is required — one invoice per driver" },
-      { status: 400 }
-    );
+  if (typeof digest !== "string" || digest.length !== 64)
+    return NextResponse.json({ error: "Preview the invoice again before generating." }, { status: 409 });
+  if (typeof driverId !== "string" || !driverId) {
+    return NextResponse.json({ error: "driverId is required — one invoice per driver" }, { status: 400 });
   }
 
   // Resolve driver: "unassigned" => null FK; any other value must be a
@@ -59,45 +54,82 @@ export async function POST(
   // orders, the claimed count won't match and we abort instead of double-billing.
   const invoice = await prisma
     .$transaction(async (tx) => {
+      const replay = await tx.invoice.findFirst({
+        where: {
+          storeId: store.id,
+          previewHash: digest,
+          driverId: persistedDriverId,
+          periodStart: new Date(periodStart),
+          periodEnd: new Date(periodEnd),
+        },
+      });
+      if (replay) return replay;
       const orders = await tx.order.findMany({
         where: {
           storeId: store.id,
           status: { in: ["DELIVERED", "FAILED"] },
+          priorDayReview: false,
           isInvoiced: false,
+          held: false,
           scheduledDate: {
             gte: new Date(periodStart),
             lte: new Date(periodEnd + "T23:59:59.999Z"),
           },
           assignedDriverId: persistedDriverId,
         },
-        orderBy: { scheduledDate: "asc" },
+        select: {
+          id: true,
+          revision: true,
+          status: true,
+          assignedDriverId: true,
+          priceAtCreation: true,
+          patientName: true,
+          deliveryAddress: true,
+          deliveryCity: true,
+          deliveryZoneName: true,
+          scheduledDate: true,
+        },
+        orderBy: [{ scheduledDate: "asc" }, { id: "asc" }],
       });
 
-      if (orders.length === 0) return null;
+      const reviewed = review(store.id, driverId, periodStart, periodEnd, orders);
+      if (reviewed.digest !== digest) throw Error("INVOICE_CONFLICT");
+      if (!orders.length) return null;
 
       const claimed = await tx.order.updateMany({
-        where: { id: { in: orders.map((o) => o.id) }, isInvoiced: false },
+        where: {
+          storeId: store.id,
+          assignedDriverId: persistedDriverId,
+          priorDayReview: false,
+          isInvoiced: false,
+          held: false,
+          OR: orders.map(({ id, revision, status, scheduledDate }) => ({
+            id,
+            revision,
+            status,
+            scheduledDate,
+          })),
+        },
         data: { isInvoiced: true },
       });
       if (claimed.count !== orders.length) {
         throw new Error("INVOICE_CONFLICT");
       }
 
-      const totalAmount = orders.reduce((sum, o) => sum + o.priceAtCreation, 0);
-
-      // Generate invoice number
+      const totalAmount = reviewed.total;
       const prefix = invoiceNumberPrefix();
-      const count = await tx.invoice.count({
-        where: {
-          invoiceNumber: { startsWith: prefix },
-          storeId: store.id,
-        },
-      });
-      const invoiceNumber = `${prefix}-${String(count + 1).padStart(3, "0")}`;
-
+      const [counter] = await tx.$queryRawUnsafe<{ value: number }[]>(
+        'INSERT INTO "InvoiceCounter" (prefix,value) VALUES ($1,1) ON CONFLICT (prefix) DO UPDATE SET value="InvoiceCounter".value+1 RETURNING value',
+        prefix,
+      );
+      const invoiceNumber = prefix + "-" + String(counter.value).padStart(3, "0");
       return tx.invoice.create({
         data: {
           invoiceNumber,
+          totalCents: reviewed.totalCents,
+          previewHash: digest,
+          status: "FINALIZED",
+          finalizedAt: new Date(),
           periodStart: new Date(periodStart),
           periodEnd: new Date(periodEnd),
           totalAmount,
@@ -106,9 +138,12 @@ export async function POST(
           storeId: store.id,
           lineItems: {
             create: orders.map((order) => ({
-              orderId: order.id, serviceDate:order.scheduledDate, recipient:order.patientName,
+              orderId: order.id,
+              serviceDate: order.scheduledDate,
+              recipient: order.patientName,
               description: `${order.status === "FAILED" ? "Attempted delivery" : "Delivery"} to ${order.deliveryAddress}, ${order.deliveryCity} (${order.deliveryZoneName})`,
-              amount: order.priceAtCreation,
+              amount: cents(order.priceAtCreation) / 100,
+              amountCents: cents(order.priceAtCreation),
             })),
           },
         },
@@ -124,15 +159,15 @@ export async function POST(
 
   if (invoice === "CONFLICT") {
     return NextResponse.json(
-      { error: "Another invoice generation was already processing these orders. Please refresh and try again." },
-      { status: 409 }
+      { error: "Orders changed. Preview the invoice again before generating." },
+      { status: 409 },
     );
   }
 
   if (!invoice) {
     return NextResponse.json(
       { error: `No delivered/attempted orders found for ${driverName} in this period` },
-      { status: 400 }
+      { status: 400 },
     );
   }
 

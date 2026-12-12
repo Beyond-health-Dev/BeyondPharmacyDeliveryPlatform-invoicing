@@ -5,10 +5,7 @@ import { resolveStore } from "@/lib/store";
 import { cleanAddressInput } from "@/lib/patientAddressRecords";
 import { requireStoreAdmin } from "@/lib/storeAccess";
 import { getVancouverDeliveryDateInfo } from "@/lib/cron";
-import {
-  formatRecurringDayList,
-  parseRecurringActiveDays,
-} from "@/lib/recurringDuplicateGuard";
+import { formatRecurringDayList, parseRecurringActiveDays } from "@/lib/recurringDuplicateGuard";
 import {
   ADDRESS_DELETION_BLOCKER_MESSAGES,
   SETTLED_DISPATCH_STATUSES,
@@ -27,7 +24,7 @@ const updateAddressSchema = z.object({
 
 export async function PATCH(
   req: NextRequest,
-  { params }: { params: Promise<{ store: string; id: string; addressId: string }> }
+  { params }: { params: Promise<{ store: string; id: string; addressId: string }> },
 ) {
   const { store: storeSlug, id: patientId, addressId } = await params;
   const store = await resolveStore(storeSlug);
@@ -38,14 +35,10 @@ export async function PATCH(
   const access = await requireStoreAdmin(store);
   if (access.error) return access.error;
 
-
   const body = await req.json();
   const parsed = updateAddressSchema.safeParse(body);
   if (!parsed.success) {
-    return NextResponse.json(
-      { error: "Invalid data", details: parsed.error.flatten() },
-      { status: 400 }
-    );
+    return NextResponse.json({ error: "Invalid data", details: parsed.error.flatten() }, { status: 400 });
   }
 
   const patient = await prisma.patient.findFirst({
@@ -67,7 +60,16 @@ export async function PATCH(
 
   const data = cleanAddressInput(parsed.data);
 
+  if (!data.address || !data.city || !data.postalCode)
+    return NextResponse.json({ error: "Complete all address fields" }, { status: 400 });
   const updatedAddress = await prisma.$transaction(async (tx) => {
+    await tx.$queryRawUnsafe(
+      'SELECT id FROM "Patient" WHERE id=$1 AND "storeId"=$2 FOR UPDATE',
+      patientId,
+      store.id,
+    );
+    const current = await tx.address.findFirst({ where: { id: addressId, patientId } });
+    if (!current || +current.updatedAt !== +existingAddress.updatedAt) return null;
     if (parsed.data.isDefault) {
       await tx.address.updateMany({
         where: { patientId, isDefault: true, id: { not: addressId } },
@@ -82,9 +84,7 @@ export async function PATCH(
         address: data.address,
         city: data.city,
         postalCode: data.postalCode,
-        ...(parsed.data.isDefault !== undefined
-          ? { isDefault: parsed.data.isDefault }
-          : {}),
+        ...(parsed.data.isDefault !== undefined ? { isDefault: parsed.data.isDefault } : {}),
       },
     });
 
@@ -102,6 +102,8 @@ export async function PATCH(
     return updated;
   });
 
+  if (!updatedAddress)
+    return NextResponse.json({ error: "Address changed. Refresh and review." }, { status: 409 });
   return NextResponse.json(updatedAddress);
 }
 
@@ -110,7 +112,7 @@ export async function PATCH(
 // the saved address is nulled by its ON DELETE SET NULL foreign key.
 export async function DELETE(
   req: NextRequest,
-  { params }: { params: Promise<{ store: string; id: string; addressId: string }> }
+  { params }: { params: Promise<{ store: string; id: string; addressId: string }> },
 ) {
   const { store: storeSlug, id: patientId, addressId } = await params;
   const access = await requireStoreAdmin(await resolveStore(storeSlug));
@@ -139,7 +141,7 @@ export async function DELETE(
   if (blocker) {
     return NextResponse.json(
       { error: ADDRESS_DELETION_BLOCKER_MESSAGES[blocker], blocked: blocker },
-      { status: 409 }
+      { status: 409 },
     );
   }
 
@@ -181,7 +183,7 @@ export async function DELETE(
     ]);
 
     const usingProfiles = activeProfiles.filter((profile) =>
-      recurringProfileUsesAddress(profile, patient, address)
+      recurringProfileUsesAddress(profile, patient, address),
     );
     const upcomingDeliveries = upcomingOrders + upcomingDispatches;
 
@@ -192,13 +194,11 @@ export async function DELETE(
           .map((p) => formatRecurringDayList(parseRecurringActiveDays(p.activeDays) ?? []))
           .join("; ");
         parts.push(
-          `${usingProfiles.length} active recurring profile${usingProfiles.length === 1 ? "" : "s"} (${days})`
+          `${usingProfiles.length} active recurring profile${usingProfiles.length === 1 ? "" : "s"} (${days})`,
         );
       }
       if (upcomingDeliveries > 0) {
-        parts.push(
-          `${upcomingDeliveries} upcoming deliver${upcomingDeliveries === 1 ? "y" : "ies"}`
-        );
+        parts.push(`${upcomingDeliveries} upcoming deliver${upcomingDeliveries === 1 ? "y" : "ies"}`);
       }
 
       return NextResponse.json(
@@ -208,7 +208,7 @@ export async function DELETE(
           upcomingDeliveries,
           error: `This address is still used by ${parts.join(" and ")}. Deleting the saved address does not change them — if the patient has moved, update them on the Recurring and Orders pages.`,
         },
-        { status: 409 }
+        { status: 409 },
       );
     }
   }
@@ -256,7 +256,7 @@ export async function DELETE(
   if (outcome.status === 409) {
     return NextResponse.json(
       { error: ADDRESS_DELETION_BLOCKER_MESSAGES[outcome.blocker], blocked: outcome.blocker },
-      { status: 409 }
+      { status: 409 },
     );
   }
 

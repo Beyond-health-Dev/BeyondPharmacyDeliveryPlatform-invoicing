@@ -88,6 +88,9 @@ export async function DELETE(
     if (!dispatch || dispatch.storeId !== store.id || dispatch.provider !== "SPOKE") {
       return NextResponse.json({ error: "This Anchor order wasn't found. Refresh the page." }, { status: 404 });
     }
+    if (dispatch.priorDayReview) {
+      return NextResponse.json({ error: "Prior-day review is read only." }, { status: 409 });
+    }
 
     if (dispatch.status === "CANCELLED") {
       return alreadyCancelled(dispatch);
@@ -128,8 +131,7 @@ export async function DELETE(
 
       // A failed send, or one cut short, may have reached Spoke without the
       // stop being recorded here.
-      const mayHaveReachedAnchor =
-        dispatch.status === "DISPATCH_FAILED" || dispatch.workflowStep === IN_FLIGHT_STEP;
+      const mayHaveReachedAnchor=uncertain;
       // needsCheck: the screen keeps this reply up until staff dismiss it.
       return NextResponse.json({
         message: mayHaveReachedAnchor
@@ -168,10 +170,7 @@ export async function DELETE(
           ? err
           : new SpokeDispatchError("Failed to cancel Spoke handoff.", 502);
 
-      // The stop is already gone on Spoke's side (removed in Anchor's dashboard,
-      // or a previous cancel attempt succeeded upstream) — deleting a missing
-      // stop IS the desired outcome, so record the cancellation instead of
-      // leaving a handoff that can never be cancelled.
+      // An unassigned stop may have moved onto a route.
       if (spokeError.upstreamStatus === 404) {
         await prisma.externalDispatch.updateMany({where:{id:dispatch.id,status:dispatch.status},data:{needsReview:true,workflowStep:"WITHDRAWAL_UNCONFIRMED"}});
         return NextResponse.json({error:"Withdrawal unconfirmed. Check whether Anchor moved this stop to a route.",needsCheck:true},{status:409});

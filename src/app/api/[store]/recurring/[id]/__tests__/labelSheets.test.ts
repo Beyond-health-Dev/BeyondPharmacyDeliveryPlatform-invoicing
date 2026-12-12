@@ -14,8 +14,12 @@ vi.mock("@/lib/auth", () => ({ auth: mocks.auth }));
 vi.mock("@/lib/store", () => ({ resolveStore: mocks.resolveStore }));
 vi.mock("@/lib/db", () => ({
   prisma: {
-   $transaction<T>(fn:(tx:unknown)=>T){return fn(this)},$queryRawUnsafe:async()=>[],
-   order:{updateMany:vi.fn(),updateManyAndReturn:async()=>[]},externalDispatch:{updateManyAndReturn:async()=>[]},
+    $transaction<T>(fn: (tx: unknown) => T) {
+      return fn(this);
+    },
+    $queryRawUnsafe: async () => [],
+    order: { findFirst: async () => null, updateMany: vi.fn(), updateManyAndReturn: async () => [] },
+    externalDispatch: { findFirst: async () => null, updateManyAndReturn: async () => [] },
     recurringOrder: { findUnique: mocks.findUnique, findMany: mocks.findMany, update: mocks.update },
   },
 }));
@@ -34,7 +38,7 @@ function patch(body: object) {
       body: JSON.stringify(body),
       headers: { "Content-Type": "application/json" },
     }),
-    { params: Promise.resolve({ store: "surrey", id: "rec_1" }) }
+    { params: Promise.resolve({ store: "surrey", id: "rec_1" }) },
   );
 }
 
@@ -49,7 +53,7 @@ describe("PATCH /api/[store]/recurring/[id] label sheets", () => {
     row = { id: "rec_1", storeId: store.id, isActive: true, activeDays: "[5]", labelSheets: '["monday"]' };
     mocks.resolveStore.mockResolvedValue(store);
     mocks.auth.mockResolvedValue({ user: { id: "admin_1", role: "PHARMACY_ADMIN", storeId: store.id } });
-    mocks.findUnique.mockImplementation(async () => ({ ...row,updatedAt:new Date(0) }));
+    mocks.findUnique.mockImplementation(async () => ({ ...row, updatedAt: new Date(0) }));
     // No other profiles, so no duplicates.
     mocks.findMany.mockResolvedValue([]);
     mocks.update.mockImplementation(async ({ data }) => Object.assign(row, data));

@@ -1,11 +1,11 @@
+import {validDay} from "@/lib/vancouverDate";
 import { requireStoreAdmin } from "@/lib/storeAccess";
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/db";
 import { getVancouverDeliveryDateInfo, isRecurringScheduleDue } from "@/lib/cron";
 import { hasRecurringSkipForDate, isVacationHoldActive } from "@/lib/recurringHolds";
 import {
-  recurringPeopleMatch,
-  type RecurringPersonInput,
+  DeliveryPersonIndex,
 } from "@/lib/recurringDuplicateGuard";
 import { resolveStore } from "@/lib/store";
 
@@ -32,6 +32,7 @@ function parseActiveDays(value: string) {
 }
 
 function buildDateInfo(dateKey: string) {
+  if(!validDay(dateKey))return null;
   const dayStart = new Date(`${dateKey}T00:00:00.000Z`);
   if (Number.isNaN(dayStart.getTime())) return null;
 
@@ -122,7 +123,7 @@ export async function GET(
   });
 
   const rows: string[] = [];
-  const seenDueRecurringPeople: Array<RecurringPersonInput> = [];
+  const seenDueRecurringPeople=new DeliveryPersonIndex();
 
   for (const recurring of recurringOrders) {
     if (isVacationHoldActive(recurring, deliveryDate.dayStart)) continue;
@@ -141,14 +142,8 @@ export async function GET(
       deliveryCity: recurring.deliveryCity,
       deliveryPostalCode: recurring.deliveryPostalCode,
     };
-    if (
-      seenDueRecurringPeople.some((person) =>
-        recurringPeopleMatch(person, recurringPerson)
-      )
-    ) {
-      continue;
-    }
-    seenDueRecurringPeople.push(recurringPerson);
+    if(seenDueRecurringPeople.find(store.id,recurringPerson))continue;
+    seenDueRecurringPeople.add(store.id,recurringPerson);
     if (hasRecurringSkipForDate(recurring.skips, deliveryDate)) continue;
 
     rows.push(
