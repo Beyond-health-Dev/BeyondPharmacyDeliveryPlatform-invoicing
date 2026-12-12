@@ -73,7 +73,7 @@ export default function RecurringOrderForm({
 
   const zoneSuggestion = useMemo(
     () => suggestZone({ city: address.city, zones, history: zoneHistory }),
-    [address.city, zones, zoneHistory]
+    [address.city, zones, zoneHistory],
   );
   const isExternalDriver = !!drivers.find((d) => d.id === selectedDriverId)?.isExternal;
   // Anchor: assigned automatically (price never invoiced). In-house: pre-filled
@@ -93,6 +93,8 @@ export default function RecurringOrderForm({
   });
 
   const selectPatient = useCallback((patient: Patient) => {
+    setManualZoneId(null);
+    setSelectedDriverId("");
     setSelectedPatient(patient);
     setPatientPhone(patient.phone || "");
     setAddress(addressFromPatient(patient));
@@ -102,6 +104,8 @@ export default function RecurringOrderForm({
   }, []);
 
   const clearPatient = useCallback(() => {
+    setManualZoneId(null);
+    setSelectedDriverId("");
     setSelectedPatient(null);
     setPatientNameFreeText("");
     setPatientPhone("");
@@ -117,6 +121,7 @@ export default function RecurringOrderForm({
   }, []);
 
   const handleAddressChange = useCallback((value: AddressValue) => {
+    setManualZoneId(null);
     setAddress(value);
     if (value.addressId) setSaveAddress(false);
   }, []);
@@ -135,48 +140,54 @@ export default function RecurringOrderForm({
 
     const formData = new FormData(e.currentTarget);
     const patientName = selectedPatient?.name ?? patientNameFreeText;
-    try{const res = await fetch(`/api/${storeSlug}/recurring`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        patientId: selectedPatient?.id || null,
-        patientName,
-        patientPhone,
-        deliveryAddress: address.address,
-        deliveryCity: address.city,
-        deliveryPostalCode: address.postalCode,
-        deliveryAddressId: address.addressId,
-        saveAddressToPatient: saveAddress,
-        deliveryZoneId: selectedZoneId,
-        assignedDriverId: selectedDriverId || null,
-        instructions: formData.get("instructions"),
-        activeDays: selectedDays,
-        recurrenceIntervalWeeks,
-        recurrenceAnchorDate,
-      }),
-    });
+    try {
+      const res = await fetch(`/api/${storeSlug}/recurring`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          patientId: selectedPatient?.id || null,
+          patientName,
+          patientPhone,
+          deliveryAddress: address.address,
+          deliveryCity: address.city,
+          deliveryPostalCode: address.postalCode,
+          deliveryAddressId: address.addressId,
+          saveAddressToPatient: saveAddress,
+          deliveryZoneId: selectedZoneId,
+          reviewedPrice: zones.find((zone) => zone.id === selectedZoneId)?.price,
+          assignedDriverId: selectedDriverId || null,
+          instructions: formData.get("instructions"),
+          activeDays: selectedDays,
+          recurrenceIntervalWeeks,
+          recurrenceAnchorDate,
+        }),
+      });
 
-    const err=await res.json();
-    if (!res.ok && !err.saved) {
-      setError(err.error || "Failed to create");
-    } else {
-      if(err.saved)setError(err.error);
-      (e.target as HTMLFormElement).reset();
-      setSelectedDays([1]);
-      setRecurrenceIntervalWeeks(1);
-      setRecurrenceAnchorDate(todayInputValue());
-      clearPatient();
-      setPatientNameFreeText("");
-      setAddress(EMPTY_ADDRESS);
-      setSaveAddress(false);
-      // Controlled selects aren't cleared by form.reset().
-      setManualZoneId(null);
-      setSelectedDriverId("");
-      setPatientInputKey((key) => key + 1);
-      onScheduleChange();
-      router.refresh();
+      const err = await res.json();
+      if (!res.ok && !err.saved) {
+        setError(err.error || "Failed to create");
+      } else {
+        if (err.saved) setError(err.error);
+        (e.target as HTMLFormElement).reset();
+        setSelectedDays([1]);
+        setRecurrenceIntervalWeeks(1);
+        setRecurrenceAnchorDate(todayInputValue());
+        clearPatient();
+        setPatientNameFreeText("");
+        setAddress(EMPTY_ADDRESS);
+        setSaveAddress(false);
+        // Controlled selects aren't cleared by form.reset().
+        setManualZoneId(null);
+        setSelectedDriverId("");
+        setPatientInputKey((key) => key + 1);
+        onScheduleChange();
+        router.refresh();
+      }
+    } catch {
+      setError("Save could not be confirmed. Check the profile list before retrying.");
+    } finally {
+      setLoading(false);
     }
-    }catch{setError("Save could not be confirmed. Check the profile list before retrying.");}finally{setLoading(false);}
   };
 
   const fieldId = useId();
@@ -185,7 +196,11 @@ export default function RecurringOrderForm({
     <div className={`${card} p-6`}>
       <h2 className={`${sectionTitle} mb-4`}>New recurring profile</h2>
       <form onSubmit={handleSubmit} className="space-y-3">
-        {error && <div role="alert" className={cn("px-3 py-2 rounded-row text-sm", BANNER_CLASSES.error)}>{error}</div>}
+        {error && (
+          <div role="alert" className={cn("px-3 py-2 rounded-row text-sm", BANNER_CLASSES.error)}>
+            {error}
+          </div>
+        )}
 
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
           <PatientAutocomplete
@@ -197,7 +212,9 @@ export default function RecurringOrderForm({
             onFreeTextChange={handleFreeTextName}
           />
           <div>
-            <label htmlFor={`${fieldId}-phone`} className={label}>Patient Phone</label>
+            <label htmlFor={`${fieldId}-phone`} className={label}>
+              Patient Phone
+            </label>
             <input
               id={`${fieldId}-phone`}
               type="tel"
@@ -232,11 +249,15 @@ export default function RecurringOrderForm({
             >
               <option value="">Select zone...</option>
               {zones.map((z) => (
-                <option key={z.id} value={z.id}>{z.name} — ${z.price.toFixed(2)}</option>
+                <option key={z.id} value={z.id}>
+                  {z.name} — ${z.price.toFixed(2)}
+                </option>
               ))}
             </select>
             {zoneHint && (
-              <p id={`${fieldId}-zone-hint`} className="mt-1 text-xs font-medium text-muted">{zoneHint}</p>
+              <p id={`${fieldId}-zone-hint`} className="mt-1 text-xs font-medium text-muted">
+                {zoneHint}
+              </p>
             )}
           </div>
         )}
@@ -249,12 +270,16 @@ export default function RecurringOrderForm({
         >
           <option value="">Assign Driver (optional — uses zone default)</option>
           {drivers.map((d) => (
-            <option key={d.id} value={d.id}>{d.name}</option>
+            <option key={d.id} value={d.id}>
+              {d.name}
+            </option>
           ))}
         </select>
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
           <div>
-            <label htmlFor={`${fieldId}-frequency`} className={label}>Frequency</label>
+            <label htmlFor={`${fieldId}-frequency`} className={label}>
+              Frequency
+            </label>
             <select
               id={`${fieldId}-frequency`}
               value={recurrenceIntervalWeeks}
@@ -267,7 +292,9 @@ export default function RecurringOrderForm({
           </div>
           {recurrenceIntervalWeeks === 2 && (
             <div>
-              <label htmlFor={`${fieldId}-start-week`} className={label}>Start Week</label>
+              <label htmlFor={`${fieldId}-start-week`} className={label}>
+                Start Week
+              </label>
               <input
                 id={`${fieldId}-start-week`}
                 type="date"
@@ -279,7 +306,9 @@ export default function RecurringOrderForm({
           )}
         </div>
         <div>
-          <span id={`${fieldId}-days`} className={label}>Delivery Days</span>
+          <span id={`${fieldId}-days`} className={label}>
+            Delivery Days
+          </span>
           <div role="group" aria-labelledby={`${fieldId}-days`} className="flex flex-wrap gap-2">
             {DAYS.map((day, i) => (
               <label
@@ -294,7 +323,7 @@ export default function RecurringOrderForm({
                   checked={selectedDays.includes(i)}
                   onChange={() => {
                     setSelectedDays((prev) =>
-                      prev.includes(i) ? prev.filter((d) => d !== i) : [...prev, i].sort()
+                      prev.includes(i) ? prev.filter((d) => d !== i) : [...prev, i].sort(),
                     );
                   }}
                 />
@@ -305,7 +334,11 @@ export default function RecurringOrderForm({
         </div>
         <textarea name="instructions" rows={2} placeholder="Instructions (optional)" className={input} />
 
-        <button type="submit" disabled={loading || selectedDays.length === 0 || editingSavedAddress} className={cn(primaryButton, ctaShadow)}>
+        <button
+          type="submit"
+          disabled={loading || selectedDays.length === 0 || editingSavedAddress}
+          className={cn(primaryButton, ctaShadow)}
+        >
           {loading ? "Creating…" : "Create profile"}
         </button>
       </form>

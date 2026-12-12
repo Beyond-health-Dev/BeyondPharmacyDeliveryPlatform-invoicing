@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useId, useRef, useState } from "react";
+import { useVisiblePoll } from "@/hooks/useVisiblePoll";
 import Link from "next/link";
 import { Bell } from "lucide-react";
 import Modal from "@/components/ui/Modal";
@@ -62,27 +63,24 @@ export default function ReminderPopup({ storeSlug }: { storeSlug: string }) {
   // fresher state it doesn't know about.
   const mutationSeq = useRef(0);
 
-  const fetchDue = useCallback(async () => {
-    const seq = mutationSeq.current;
-    try {
-      const res = await fetch(`/api/${storeSlug}/reminders?scope=due`);
-      if (!res.ok) return;
-      const data = await res.json();
-      if (mutationSeq.current !== seq) return;
-      setDue(data);
-    } catch {
-      // Offline or transient — keep whatever we already have.
-    }
-  }, [storeSlug]);
-
-  useEffect(() => {
-    fetchDue();
-    const interval = setInterval(() => {
+  const fetchDue = useCallback(
+    async (signal?: AbortSignal) => {
       setNow(new Date());
-      fetchDue();
-    }, POLL_MS);
-    return () => clearInterval(interval);
-  }, [fetchDue]);
+      const seq = ++mutationSeq.current;
+      try {
+        const res = await fetch(`/api/${storeSlug}/reminders?scope=due`, { signal, cache: "no-store" });
+        if (!res.ok) return false;
+        const data = await res.json();
+        if (signal?.aborted || mutationSeq.current !== seq) return;
+        setDue(data);
+      } catch {
+        return false;
+      }
+    },
+    [storeSlug],
+  );
+
+  useVisiblePoll(fetchDue, POLL_MS);
 
   const dateKey = due?.dateKey ?? vancouverTodayKey(now);
 
@@ -122,8 +120,7 @@ export default function ReminderPopup({ storeSlug }: { storeSlug: string }) {
   const dismissForToday = () => hideUntil(Date.now() + 24 * 60 * 60_000);
 
   const outstanding = due?.outstanding ?? 0;
-  const visible =
-    outstanding > 0 && isReminderDue(now) && Date.now() >= snoozedUntil;
+  const visible = outstanding > 0 && isReminderDue(now) && Date.now() >= snoozedUntil;
 
   if (!visible || !due) return null;
 
@@ -134,11 +131,13 @@ export default function ReminderPopup({ storeSlug }: { storeSlug: string }) {
       <div className="shrink-0 border-b border-hairline px-6 pb-4 pt-2 sm:pt-4">
         <div className="flex items-center gap-2">
           <Bell size={19} strokeWidth={1.8} className="text-navy" aria-hidden="true" />
-          <h3 id={titleId} className={sectionTitle}>Reminders for today</h3>
+          <h3 id={titleId} className={sectionTitle}>
+            Reminders for today
+          </h3>
         </div>
         <p className="mt-1 text-sm text-muted">
-          {outstanding} {outstanding === 1 ? "reminder" : "reminders"} outstanding.
-          Tick each one off as you handle it.
+          {outstanding} {outstanding === 1 ? "reminder" : "reminders"} outstanding. Tick each one off as you
+          handle it.
         </p>
       </div>
 
@@ -155,27 +154,17 @@ export default function ReminderPopup({ storeSlug }: { storeSlug: string }) {
             <div className="min-w-0 flex-1">
               <div className="flex flex-wrap items-center gap-2">
                 <span className="font-semibold text-navy">{item.note}</span>
-                {item.isOverdue && (
-                  <span className={toneBadgeClasses("blush")}>
-                    Overdue
-                  </span>
-                )}
+                {item.isOverdue && <span className={toneBadgeClasses("blush")}>Overdue</span>}
               </div>
               {item.patientName && (
-                <span className="mt-0.5 block truncate text-sm text-muted">
-                  {item.patientName}
-                </span>
+                <span className="mt-0.5 block truncate text-sm text-muted">{item.patientName}</span>
               )}
             </div>
           </div>
         ))}
       </div>
 
-      {error && (
-        <div className={cn("shrink-0 px-6 py-2 text-sm", BANNER_CLASSES.error)}>
-          {error}
-        </div>
-      )}
+      {error && <div className={cn("shrink-0 px-6 py-2 text-sm", BANNER_CLASSES.error)}>{error}</div>}
 
       <div className="flex shrink-0 flex-wrap items-center justify-between gap-3 border-t border-hairline px-6 py-4">
         <div className="flex items-center gap-4">

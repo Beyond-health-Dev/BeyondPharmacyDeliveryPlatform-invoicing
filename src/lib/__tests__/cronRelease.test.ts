@@ -30,6 +30,7 @@ function waiting(key: string, dateKey = "2026-11-23", fields: Parameters<typeof 
 beforeEach(() => {
   vi.useFakeTimers({ toFake: ["Date"] });
   vi.setSystemTime(NOW);
+  vi.stubEnv("SPOKE_PROVIDER_USER_IDS", table.ANCHOR.id);
   table.resetTable();
   mocks.dispatch.mockImplementation(async (input: { idempotencyKey: string }) => ({
     dispatch: table.rows.find((r) => r.idempotencyKey === input.idempotencyKey),
@@ -38,11 +39,18 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  vi.unstubAllEnvs();
   vi.useRealTimers();
   vi.clearAllMocks();
 });
 
 describe("releaseDueSpokeDispatches", () => {
+  it("excludes a protected historical stop even if a job is replayed for its service day", async () => {
+    waiting("prior-day", "2026-11-23", { priorDayReview: true });
+    expect(await release()).toBe(0);
+    expect(sentKeys()).toEqual([]);
+  });
+
   it("sends each due order with its own key and delivery date", async () => {
     waiting("order-today");
     waiting("order-overdue", "2026-11-22");
@@ -129,8 +137,12 @@ describe("releaseDueSpokeDispatches", () => {
     expect(await release()).toBe(0);
   });
 
-  it("alerts staff to press Retry when a send fails, and carries on", async () => {
-    waiting("order-fails", "2026-11-23", { patientName: "Sam Gill", deliveryAddress: "8120 128 St", deliveryCity: "Delta" });
+  it("alerts staff to check the outcome when a send fails, and carries on", async () => {
+    waiting("order-fails", "2026-11-23", {
+      patientName: "Sam Gill",
+      deliveryAddress: "8120 128 St",
+      deliveryCity: "Delta",
+    });
     waiting("order-ok");
     mocks.dispatch.mockRejectedValueOnce(new Error("Spoke is down"));
 
@@ -141,7 +153,15 @@ describe("releaseDueSpokeDispatches", () => {
     const [alert] = table.notifications;
     expect(alert).toMatchObject({ type: "SPOKE_DISPATCH_FAILED", storeId: table.STORE.id });
     expect(alert.message).toBe(
-      "The waiting order for Sam Gill (8120 128 St, Delta) was NOT sent to Anchor: sending it failed. Open Orders and press Retry on it."
+      "The waiting order for Sam Gill (8120 128 St, Delta) needs review. Verify the result in Orders and with Anchor before retrying.",
     );
   });
+});
+
+it("does not release a provider that is no longer configured", async () => {
+  vi.stubEnv("SPOKE_PROVIDER_USER_IDS", "");
+  const queued = waiting("missing-provider");
+  expect(await release()).toBe(0);
+  expect(mocks.dispatch).not.toHaveBeenCalled();
+  expect(table.row(queued.id)).toMatchObject({ needsReview: true, workflowStep: "ROUTING_REVIEW" });
 });

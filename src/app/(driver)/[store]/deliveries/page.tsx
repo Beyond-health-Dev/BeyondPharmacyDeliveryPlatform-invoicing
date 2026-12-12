@@ -1,3 +1,4 @@
+import {deliveryVersion} from "@/lib/deliveryFeed";
 import { prisma } from "@/lib/db";
 import { auth } from "@/lib/auth";
 import { resolveStore } from "@/lib/store";
@@ -19,7 +20,8 @@ export default async function DeliveriesPage({
   const session = await auth();
   if (!session?.user) return null;
 
-  const sp = await searchParams;
+  const version=await deliveryVersion(store.id,session.user.id);
+ const sp=await searchParams;
 
   // Vancouver's day, with UTC-midnight bounds like the stored scheduledDate.
   // (Server-local midnight — UTC on Vercel — rolled "today" over to tomorrow
@@ -37,7 +39,7 @@ export default async function DeliveriesPage({
   const [dateDeliveries, failedFromPreviousDays] = await Promise.all([
     prisma.order.findMany({
       where: {
-        OR:[{held:false},{status:{in:["PICKED_UP","IN_TRANSIT"]}}],assignedDriverId: session.user.id,
+        priorDayReview: false, OR:[{held:false},{status:{in:["PICKED_UP","IN_TRANSIT"]}}],assignedDriverId: session.user.id,
         storeId: store.id,
         scheduledDate: { gte: selectedDate, lt: nextDay },
         status: { in: ["ASSIGNED", "PICKED_UP", "IN_TRANSIT", "DELIVERED", "FAILED"] },
@@ -47,7 +49,7 @@ export default async function DeliveriesPage({
     isToday
       ? prisma.order.findMany({
           where: {
-            OR:[{held:false},{status:{in:["PICKED_UP","IN_TRANSIT"]}}],assignedDriverId: session.user.id,
+            priorDayReview: false, OR:[{held:false},{status:{in:["PICKED_UP","IN_TRANSIT"]}}],assignedDriverId: session.user.id,
             storeId: store.id,
             scheduledDate: { lt: today },
             status:{in:["FAILED","ASSIGNED","PICKED_UP","IN_TRANSIT"]},isInvoiced:false,
@@ -70,7 +72,7 @@ export default async function DeliveriesPage({
   ).length;
 
   return (
-    <DeliveriesView
+    <DeliveriesView version={version}
       storeSlug={store.slug}
       currentDateStr={currentDateStr}
       todayKey={todayKey}

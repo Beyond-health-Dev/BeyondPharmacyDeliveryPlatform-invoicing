@@ -1,5 +1,5 @@
 import Link from "next/link";
-import OrdersPoller from "./OrdersPoller";
+import OrdersPoller from "@/components/DeliveryPoller";
 import OrdersList from "./OrdersList";
 import { ANCHOR_ORDER_FILTERS } from "@/lib/orderFilters";
 import DeliveryHero from "@/components/DeliveryHero";
@@ -16,7 +16,7 @@ import {
 export const ORDER_STATUS_FILTERS = [
   "PENDING",
   "ASSIGNED",
-  "SUBMITTED",
+  "SUBMITTED","STOP_CREATED","ALLOCATED","DEPARTED","DISPATCH_FAILED",
   "PICKED_UP",
   "IN_TRANSIT",
   "DELIVERED",
@@ -30,9 +30,11 @@ export const ORDER_STATUS_FILTERS = [
 const FILTER_PILLS = [
   ...ORDER_STATUS_FILTERS.map((key) => ({ key, label: key.charAt(0) + key.slice(1).toLowerCase().replaceAll("_", " ") })),
   ...ANCHOR_ORDER_FILTERS,
+  { key: "PRIOR_DAY_REVIEW", label: "Prior-day review" },
 ];
 
 export type SerializedOrder = {
+  priorDayReview?: boolean;
   needsReview?:boolean;revision?:number;isInvoiced?:boolean;deliveryNote?:string|null;held?:boolean;
   id: string;
   patientName: string;
@@ -65,28 +67,29 @@ export default function OrdersView({
   storeSlug,
   status,
   search,
-  limit,
+  nextHref,filteredTotal,
   total,
   orderCount,
   groupedOrders,
   sortedDateKeys,
   drivers,
-  poll = true,
+  poll = true,version,
 }: {
   storeSlug: string;
   status: string | undefined;
   search: string;
   limit: number;
+ nextHref?:string;filteredTotal?:number;
   total: number;
   orderCount: number;
   groupedOrders: Record<string, SerializedOrder[]>;
   sortedDateKeys: string[];
   drivers: { id: string; name: string }[];
-  poll?: boolean;
+  poll?: boolean;version?:string;
 }) {
   return (
     <div>
-      {poll && <OrdersPoller />}
+      {poll && version && <OrdersPoller storeSlug={storeSlug} version={version}/>}
       <DeliveryHero title="Orders" artwork={artwork} storeSlug={storeSlug} className="orders-hero" />
 
       {/* Search Bar */}
@@ -131,6 +134,7 @@ export default function OrdersView({
       </nav>
 
       {/* Grouped Orders */}
+      {filteredTotal!==undefined&&<p className="mb-3 text-sm text-muted" role="status">Showing {orderCount} of {filteredTotal} matching orders</p>}
       {orderCount === 0 ? (
         <div className={emptyState}>
           {search ? `No orders found for "${search}".` : <>No orders <span className="text-navy">found</span>.</>}
@@ -148,13 +152,13 @@ export default function OrdersView({
       )}
 
       {/* Load More */}
-      {limit < total && (
+      {nextHref && (
         <div className="mt-4 text-center">
           <Link
-            href={`/${storeSlug}/orders?limit=${limit + 100}${status ? `&status=${status}` : ""}${search ? `&search=${encodeURIComponent(search)}` : ""}`}
+            href={nextHref}
             className={cn(secondaryButton, "inline-block")}
           >
-            Load More ({total - limit} remaining)
+            Next orders
           </Link>
         </div>
       )}
