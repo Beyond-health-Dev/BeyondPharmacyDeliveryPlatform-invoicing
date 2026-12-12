@@ -1,3 +1,7 @@
+import { Prisma } from "@prisma/client";
+import { z } from "zod";
+import { createHash } from "node:crypto";
+import { vancouverTodayKey } from "@/lib/vancouverDate";
 import { requireStoreAdmin } from "@/lib/storeAccess";
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/db";
@@ -25,181 +29,59 @@ export async function PATCH(
     return NextResponse.json({ error: "Forbidden" }, { status: 403 });
   }
 
-  const body = await req.json();
-
-  // Load the order once up front and verify it belongs to this store. Every branch
-  // below reads from this record instead of issuing its own findUnique.
-  const order = await prisma.order.findUnique({ where: { id, storeId: store.id } });
-  if (!order) {
-    return NextResponse.json({ error: "Order not found" }, { status: 404 });
-  }
-
-  if (session.user.role==="DRIVER" && (session.user.storeId!==store.id || order.assignedDriverId!==session.user.id || "assignedDriverId" in body || !["PICKED_UP","IN_TRANSIT","FAILED","DELIVERED"].includes(body.status))) return NextResponse.json({error:"Assignment changed"},{status:403});
-  const updateData: Record<string, unknown> = {};
-
-  const VALID_STATUSES = [
-    "PENDING",
-    "ASSIGNED",
-    "PICKED_UP",
-    "IN_TRANSIT",
-    "DELIVERED",
-    "FAILED",
-    "CANCELLED",
-  ];
-
-  if (body.status !== undefined) {
-    if (typeof body.status !== "string" || !VALID_STATUSES.includes(body.status)) {
-      return NextResponse.json({ error: "Invalid status" }, { status: 400 });
-    }
-    // Invoiced orders are settled money — a status change would corrupt billing.
-    if (order.isInvoiced && body.status !== order.status) {
-      return NextResponse.json(
-        { error: "Cannot change the status of an invoiced order" },
-        { status: 409 }
-      );
-    }
-    updateData.status = body.status;
-  }
-  // Only an active in-house driver of this store can be assigned here. An
-  // order assigned to Anchor this way would never reach Anchor: Anchor orders
-  // are sent to Spoke when they are created from New Order.
-  if (body.assignedDriverId) {
-    if (typeof body.assignedDriverId !== "string") {
-      return NextResponse.json({ error: "Invalid driver" }, { status: 400 });
-    }
-    if (isSelectedSpokeProvider(body.assignedDriverId)) {
-      return NextResponse.json(
-        {
-          error:
-            "Anchor can't be assigned from here, because the order would never reach Anchor. Create Anchor orders from New Order.",
-        },
-        { status: 400 }
-      );
-    }
-    const driver = await prisma.user.findUnique({
-      where: { id: body.assignedDriverId },
-      select: { role: true, isActive: true, storeId: true },
+  const parsed=z.object({revision:z.number().int().nonnegative(),status:z.enum(["ASSIGNED","PICKED_UP","IN_TRANSIT","FAILED","DELIVERED"]).optional(), assignedDriverId:z.string().min(1).optional(),notes:z.string().trim().max(1000).optional(),failedReason:z.string().trim().max(500).optional(),restart:z.boolean().optional()}).safeParse(await req.json().catch(()=>null));
+  if(!parsed.success)return stale();
+  const body=parsed.data;
+  const driver=session.user.role==="DRIVER";
+  if(driver ? session.user.storeId!==store.id || !!body.assignedDriverId || !!body.restart || body.status==="ASSIGNED" : session.user.role!=="PHARMACY_ADMIN" || body.status!=="ASSIGNED" || !body.assignedDriverId) return NextResponse.json({error:"Not permitted"},{status:403});
+  const order=await prisma.order.findFirst({where:{id,storeId:store.id,...(driver?{assignedDriverId:session.user.id}:{})}});
+  if(!order)return NextResponse.json({error:"Order unavailable"},{status:404});
+  const status=body.status;
+  const command=createHash("sha256").update(JSON.stringify([id,session.user.id,body])).digest("hex");
+  if(await prisma.deliveryEvent.findUnique({where:{orderId_command:{orderId:id,command}}}))return NextResponse.json({id,replayed:true});
+  if(order.held || order.revision!==body.revision || !status || (order.isInvoiced && !body.restart)) return stale();
+  const today=new Date(vancouverTodayKey());
+  if(driver && order.scheduledDate>today)return stale();
+  const edges:Record<string,string[]>={PENDING:["ASSIGNED"],ASSIGNED:["PICKED_UP","ASSIGNED"],PICKED_UP:["IN_TRANSIT"],IN_TRANSIT:["FAILED","DELIVERED"],FAILED:["IN_TRANSIT"]};
+  if(body.restart ? !order.isInvoiced || order.status!=="FAILED" : !edges[order.status]?.includes(status))return stale();
+  if(status==="FAILED" && !body.failedReason)return NextResponse.json({error:"A reason is required"},{status:400});
+  const completed=status==="DELIVERED" || status==="FAILED";
+  try{
+    const outcome=await prisma.$transaction(async tx=>{
+      if(body.assignedDriverId){
+        const next=await tx.user.findUnique({where:{id:body.assignedDriverId}});
+        if(!next || !next.isActive || next.storeId!==store.id || next.role!=="DRIVER" || next.provider==="SPOKE" || isSelectedSpokeProvider(body.assignedDriverId))return "invalid";
+      }
+      let resultId=id;
+      if(body.restart){
+        const {patientId,patientName,patientPhone,deliveryAddress,deliveryCity,deliveryPostalCode,deliveryAddressId,deliveryZoneId,deliveryZoneName,priceAtCreation,instructions}=order;
+        const replacement=await tx.order.create({data:{patientId,patientName,patientPhone,deliveryAddress,deliveryCity,deliveryPostalCode,deliveryAddressId,deliveryZoneId,deliveryZoneName,priceAtCreation,instructions,storeId:store.id,createdById:session.user.id,assignedDriverId:body.assignedDriverId,status,priorOrderId:id,extraDelivery:true,scheduledDate:today}});
+        resultId=replacement.id;
+      }else{
+        const changed=await tx.order.updateMany({where:{id,revision:body.revision,assignedDriverId:order.assignedDriverId,storeId:store.id,status:order.status,held:false,isInvoiced:false},data:{
+          status,assignedDriverId:body.assignedDriverId,failedReason:status==="FAILED"?body.failedReason:null,deliveryNote:completed?body.notes||null:null,completedAt:completed?new Date():null,
+          ...(order.status==="FAILED"?{attemptCount:{increment:1}}:{})
+        }});
+        if(!changed.count)return null;
+      }
+      await tx.deliveryEvent.create({data:{orderId:id,command,actorId:session.user.id,storeId:store.id,fromStatus:order.status,status,attempt:order.attemptCount+(order.status==="FAILED"?1:0),note:[body.failedReason,body.notes].filter(Boolean).join(" ")||null}});
+      const type=status==="PICKED_UP"?"ORDER_PICKED_UP":status==="FAILED"?"DELIVERY_FAILED":order.status==="FAILED"?"DELIVERY_REATTEMPT":null;
+      const notice={orderId:resultId,storeId:store.id,message:order.patientName+" · "+(type??status).toLowerCase().replaceAll("_"," ")+(body.failedReason?" · "+body.failedReason:"")};
+      if(type==="ORDER_PICKED_UP")await tx.notification.create({data:{...notice,type:"ORDER_PICKED_UP"}});
+      if(type==="DELIVERY_FAILED")await tx.notification.create({data:{...notice,type:"DELIVERY_FAILED"}});
+      if(type==="DELIVERY_REATTEMPT")await tx.notification.create({data:{...notice,type:"DELIVERY_REATTEMPT"}});
+      return {id:resultId,status};
     });
-    if (!driver || driver.role !== "DRIVER" || !driver.isActive || driver.storeId !== store.id) {
-      return NextResponse.json(
-        { error: "That driver isn't an active driver at this store. Choose another driver." },
-        { status: 400 }
-      );
-    }
-    updateData.assignedDriverId = body.assignedDriverId;
-  }
-
-  // Set cancelledAt timestamp when cancelling an order (Stage 1 of soft delete);
-  // clear it when an order is moved back out of CANCELLED.
-  if (body.status === "CANCELLED") {
-    updateData.cancelledAt = new Date();
-  } else if (body.status && order.cancelledAt) {
-    updateData.cancelledAt = null;
-  }
-
-  // Set completedAt when order reaches a terminal status; clear it (and any stale
-  // failure reason) when a terminal status is reverted, so invoicing and the
-  // retention purge never see a "completed" order that is actually in progress.
-  if (body.status === "DELIVERED" || body.status === "FAILED") {
-    updateData.completedAt = new Date();
-  } else if (body.status) {
-    if (order.completedAt) updateData.completedAt = null;
-    if (order.failedReason) updateData.failedReason = null;
-  }
-
-  // Auto-promote PENDING to ASSIGNED when a driver is assigned without explicit status
-  if (body.assignedDriverId && !body.status && order.status === "PENDING") {
-    updateData.status = "ASSIGNED";
-  }
-
-  // Handle PICKED_UP status — create notification for pharmacy
-  if (body.status === "PICKED_UP") {
-    const updated = await prisma.$transaction(async (tx) => {
-      const updatedOrder = await tx.order.update({
-        where: { id, storeId: store.id },
-        data: updateData,
-      });
-
-      await tx.notification.create({
-        data: {
-          orderId: id,
-          type: "ORDER_PICKED_UP",
-          message: `Driver picked up delivery for ${order.patientName} at ${order.deliveryAddress}, ${order.deliveryCity}`,
-          storeId: store.id,
-        },
-      });
-
-      return updatedOrder;
-    });
-
-    return NextResponse.json(updated);
-  }
-
-  // Handle FAILED status — save reason and create notification
-  if (body.status === "FAILED") {
-    updateData.failedReason = body.failedReason || "No reason provided";
-
-    // Update order and create notification in a transaction
-    const updated = await prisma.$transaction(async (tx) => {
-      const updatedOrder = await tx.order.update({
-        where: { id, storeId: store.id },
-        data: updateData,
-      });
-
-      await tx.notification.create({
-        data: {
-          orderId: id,
-          type: "DELIVERY_FAILED",
-          message: `Delivery to ${order.patientName} at ${order.deliveryAddress}, ${order.deliveryCity} failed. Reason: ${body.failedReason || "No reason provided"}`,
-          storeId: store.id,
-        },
-      });
-
-      return updatedOrder;
-    });
-
-    return NextResponse.json(updated);
-  }
-
-  // Handle re-attempt: when going from FAILED back to IN_TRANSIT, increment attempt count
-  if (body.status === "IN_TRANSIT" && order.status === "FAILED") {
-    updateData.attemptCount = (order.attemptCount || 1) + 1;
-    updateData.failedReason = null;
-    updateData.completedAt = null;
-
-    const updated = await prisma.$transaction(async (tx) => {
-      const updatedOrder = await tx.order.update({
-        where: { id, storeId: store.id },
-        data: updateData,
-      });
-
-      await tx.notification.create({
-        data: {
-          orderId: id,
-          type: "DELIVERY_REATTEMPT",
-          message: `Re-attempt #${updatedOrder.attemptCount} started for delivery to ${order.patientName} at ${order.deliveryAddress}, ${order.deliveryCity}`,
-          storeId: store.id,
-        },
-      });
-
-      return updatedOrder;
-    });
-
-    return NextResponse.json(updated);
-  }
-
-  const updated = await prisma.order.update({
-    where: { id, storeId: store.id },
-    data: updateData,
-  });
-
-  return NextResponse.json(updated);
+    if(outcome==="invalid")return NextResponse.json({error:"Select an active in-house driver. Use New Order for Anchor."},{status:400});
+    return outcome?NextResponse.json(outcome):stale();
+  }catch(error){if(error instanceof Prisma.PrismaClientKnownRequestError && error.code==="P2002")return stale();throw error;}
 }
+function stale(){return NextResponse.json({error:"Delivery changed or no longer available. Refresh and review before continuing."},{status:409})}
 
 const COOLDOWN_MS = 24 * 60 * 60 * 1000; // 24 hours
 
 export async function DELETE(
-  _req: NextRequest,
+  req: NextRequest,
   { params }: { params: Promise<{ store: string; id: string }> }
 ) {
   const { store: storeSlug, id } = await params;
@@ -224,6 +106,7 @@ export async function DELETE(
     return NextResponse.json({ error: "Order not found" }, { status: 404 });
   }
 
+  if(req.headers.get("if-match")!==String(order.revision)||order.held||["PICKED_UP","IN_TRANSIT"].includes(order.status))return stale();
   if(order.isInvoiced) return NextResponse.json({error:"Invoiced delivery cannot be removed"},{status:409});
   // Guard: completed orders must be invoiced before deletion
   if ((order.status === "DELIVERED" || order.status === "FAILED") && !order.isInvoiced) {
@@ -235,10 +118,11 @@ export async function DELETE(
 
   // Stage 1: If order is not yet cancelled, soft-delete it
   if (order.status !== "CANCELLED") {
-    const updated = await prisma.order.update({
-      where: { id, storeId: store.id },
+    const updated = await prisma.order.updateMany({
+      where: { id, storeId: store.id,revision:order.revision,isInvoiced:false },
       data: { status: "CANCELLED", cancelledAt: new Date() },
     });
+    if(!updated.count)return stale();
     return NextResponse.json({
       message: "Order cancelled. It can be permanently deleted after 24 hours.",
       order: updated,

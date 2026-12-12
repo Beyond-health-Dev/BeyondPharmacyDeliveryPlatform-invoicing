@@ -29,6 +29,7 @@ interface SpokeProviderUser {
 }
 
 interface SpokeDispatchInput {
+  extraDelivery?:boolean; requestHash?:string|null;
   idempotencyKey: string;
   patientId: string | null;
   patientName: string;
@@ -95,6 +96,7 @@ function spokeOrderInput(input: SpokeDispatchInput): SpokeOrderInput {
 // of those read earlier would undo a cancel or a webhook that landed since.
 function dispatchSnapshotData(input: SpokeDispatchInput, stopPayload: unknown) {
   return {
+    extraDelivery:input.extraDelivery,requestHash:input.requestHash,
     selectedProviderUserId: input.selectedProviderUser?.id ?? null,
     patientId: input.patientId,
     patientName: input.patientName,

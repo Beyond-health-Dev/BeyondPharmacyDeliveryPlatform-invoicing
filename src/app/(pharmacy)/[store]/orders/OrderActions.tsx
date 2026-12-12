@@ -9,6 +9,7 @@ import { cn, dangerLinkButton, input } from "@/lib/portalStyles";
 const COOLDOWN_MS = 24 * 60 * 60 * 1000; // 24 hours
 
 interface OrderActionsProps {
+  revision:number;isInvoiced?:boolean;held?:boolean;
   orderId: string;
   currentStatus: string;
   currentDriverId: string | null;
@@ -18,7 +19,7 @@ interface OrderActionsProps {
 }
 
 export default function OrderActions({
-  orderId,
+  orderId,revision,isInvoiced,held,
   currentStatus,
   currentDriverId,
   cancelledAt,
@@ -58,12 +59,12 @@ export default function OrderActions({
     return () => clearInterval(interval);
   }, [currentStatus, cancelledAt]);
 
-  const updateOrder = async (data: Record<string, string>) => {
+  const updateOrder = async (data: Record<string, string|boolean>) => {
     setLoading(true);
-    const res = await fetch(`/api/${storeSlug}/orders/${orderId}`, {
+    try{const res = await fetch(`/api/${storeSlug}/orders/${orderId}`, {
       method: "PATCH",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(data),
+      body: JSON.stringify({...data,revision}),
     });
     setLoading(false);
 
@@ -72,10 +73,11 @@ export default function OrderActions({
       toast.error(body.error || "Failed to update order");
     }
 
-    router.refresh();
+    router.refresh();} catch {toast.error("Unable to confirm the change. Refresh Orders before retrying.");}finally{setLoading(false)}
   };
 
   const deleteOrder = async () => {
+    if(currentStatus!=="CANCELLED" && !await confirm({message:"Cancel this delivery and remove it from the driver queue?"}))return;
     if (
       currentStatus === "CANCELLED" &&
       canPurge &&
@@ -88,8 +90,8 @@ export default function OrderActions({
     }
 
     setLoading(true);
-    const res = await fetch(`/api/${storeSlug}/orders/${orderId}`, {
-      method: "DELETE",
+    try{const res = await fetch(`/api/${storeSlug}/orders/${orderId}`, {
+      method: "DELETE",headers:{"If-Match":String(revision)},
     });
     setLoading(false);
 
@@ -98,9 +100,11 @@ export default function OrderActions({
       toast.error(data.error || "Failed to delete order");
     }
 
-    router.refresh();
+    router.refresh();} catch {toast.error("Unable to confirm the change. Refresh Orders before retrying.");}finally{setLoading(false)}
   };
 
+  if(held)return <span>Hold · review in Recurring</span>;
+  if(currentStatus==="FAILED"&&isInvoiced)return <button disabled={loading||!currentDriverId} onClick={async()=>{if(currentDriverId&&await confirm({message:"Create a new billable attempt for today with this driver? The original invoice will remain unchanged."}))await updateOrder({status:"ASSIGNED",assignedDriverId:currentDriverId,restart:true})}}>New attempt</button>;
   // Cancelled order — show countdown or permanent delete button
   if (currentStatus === "CANCELLED") {
     return (
@@ -129,7 +133,7 @@ export default function OrderActions({
 
   return (
     <div className="flex items-center space-x-2">
-      {currentStatus === "PENDING" && (
+      {["PENDING","ASSIGNED"].includes(currentStatus) && (
         <select
           className={`${input} text-xs py-1`}
           value={currentDriverId || ""}
@@ -156,7 +160,7 @@ export default function OrderActions({
         disabled={loading}
         className={cn(dangerLinkButton, "text-xs")}
       >
-        Delete
+        Cancel delivery
       </button>
     </div>
   );

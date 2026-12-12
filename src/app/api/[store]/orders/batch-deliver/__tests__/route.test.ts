@@ -14,6 +14,7 @@ vi.mock("@/lib/store", () => ({ resolveStore: mocks.resolveStore }));
 vi.mock("@/lib/db", () => {
   const tx = {
     order: { findMany: mocks.findMany, updateMany: mocks.updateMany },
+    deliveryEvent:{createMany:vi.fn()},
     notification: { create: mocks.createNotification },
   };
   return { prisma: { $transaction: (run: (client: typeof tx) => unknown) => run(tx) } };
@@ -25,7 +26,7 @@ const store = { id: "store_surrey", slug: "surrey", name: "Beyond Pharmacy Surre
 const midnight = (key: string) => new Date(`${key}T00:00:00.000Z`);
 
 function call() {
-  return POST(new NextRequest("http://localhost/api/surrey/orders/batch-deliver", { method: "POST" }), {
+  return POST(new NextRequest("http://localhost/api/surrey/orders/batch-deliver", {method:"POST",body:JSON.stringify({items:[{id:"o1",revision:1}],confirmPickup:true})}), {
     params: Promise.resolve({ store: "surrey" }),
   });
 }
@@ -59,7 +60,7 @@ describe("POST /api/[store]/orders/batch-deliver", () => {
     const where = mocks.findMany.mock.calls[0][0].where;
     expect(where.scheduledDate).toEqual({ gte: midnight(today), lt: midnight(tomorrow) });
     expect(where.assignedDriverId).toBe("driver_1");
-    expect(mocks.updateMany).toHaveBeenCalledWith(expect.objectContaining({ where: { id: { in: ["o1"] } } }));
+    expect(mocks.updateMany).toHaveBeenCalledWith(expect.objectContaining({ where:expect.objectContaining({OR:[{id:"o1",revision:1}],assignedDriverId:"driver_1",held:false,isInvoiced:false}) }));
   });
 
   it("only lets drivers batch deliver", async () => {

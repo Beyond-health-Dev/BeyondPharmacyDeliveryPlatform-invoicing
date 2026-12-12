@@ -7,11 +7,14 @@ import { primaryButtonFull } from "@/lib/portalStyles";
 
 export default function BatchDeliverButton({
   storeSlug,
-  eligibleCount,
+  items,
 }: {
   storeSlug: string;
-  eligibleCount: number;
+  items: {id:string;revision?:number;patientName:string;deliveryAddress:string;status:string}[];
 }) {
+  const [review,setReview]=useState<typeof items>([]);
+  const [confirmed,setConfirmed]=useState(false);
+  const missing=review.some(d=>d.status==="ASSIGNED");
   const router = useRouter();
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
@@ -23,7 +26,7 @@ export default function BatchDeliverButton({
     setError("");
     try {
       const res = await fetch(`/api/${storeSlug}/orders/batch-deliver`, {
-        method: "POST",
+        method: "POST",body:JSON.stringify({items:review.map(d=>({id:d.id,revision:d.revision})),confirmPickup:confirmed}),
         headers: { "Content-Type": "application/json" },
       });
       if (!res.ok) {
@@ -56,17 +59,17 @@ export default function BatchDeliverButton({
       <button
         onClick={() => {
           setResult(null);
-          setShowModal(true);
+          setReview(items);setConfirmed(false);setError("");setShowModal(true);
         }}
         className={primaryButtonFull}
       >
-        Batch Deliver All ({eligibleCount})
+        Batch Deliver ({items.length})
       </button>
       <ConfirmModal
         open={showModal}
-        title="Batch Deliver All Orders"
-        message={`Mark all ${eligibleCount} eligible order(s) as delivered? This cannot be undone.`}
-        confirmLabel="Deliver All"
+        title={"Confirm "+review.length+" deliveries"}
+        message={<><ol>{review.map(d=><li key={d.id} className="py-2 border-b">{d.patientName} · {d.deliveryAddress} {d.status==="ASSIGNED"&&<strong> · No pickup recorded</strong>}</li>)}</ol>{missing&&<label className="block py-3"><input type="checkbox" checked={confirmed} onChange={e=>setConfirmed(e.target.checked)}/> I confirm I picked up the listed parcels without a pickup record.</label>}{error&&<p role="alert">{error}</p>}</>}
+        confirmLabel="Complete listed deliveries" disabled={missing&&!confirmed}
         onConfirm={handleConfirm}
         onCancel={() => setShowModal(false)}
         loading={loading}

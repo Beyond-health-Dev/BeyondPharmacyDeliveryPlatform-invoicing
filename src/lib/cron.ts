@@ -605,6 +605,7 @@ export async function generateRecurringOrders(
     try {
       await prisma.order.create({
         data: {
+          patientId:recurring.patientId,
           patientName: recurring.patientName,
           patientPhone: recurring.patientPhone,
           deliveryAddress: recurring.deliveryAddress,

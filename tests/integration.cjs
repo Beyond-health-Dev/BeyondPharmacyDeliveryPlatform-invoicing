@@ -53,6 +53,43 @@ async function main(){
  assert.equal((await db.recurringOrder.findUniqueOrThrow({where:{id:other.id}})).isOnHold,true,'H01')
  assert.equal(calls.length,0)
  assert.equal((await clock.purgeOldInvoicedOrders()).success,true,'M26')
+  const rid=crypto.randomUUID()
+ const input={idempotencyKey:rid,deliveryZoneId:'zS',scheduledDate:dateKey,assignedDriverId:'dS',patientName:'Test '+rid,deliveryAddress:'Unit '+rid,deliveryCity:'Example',deliveryPostalCode:'V1V1V1'}
+ const submit=x=>req('orders','POST',x)
+ const races=await Promise.all([submit(input),submit({...input,idempotencyKey:crypto.randomUUID()})])
+ assert.deepEqual(races.map(x=>x.code).sort(),[201,409],'H02 concurrent creation')
+ const stop=races.find(x=>x.code===201).data
+ assert.equal((await submit({...input,idempotencyKey:stop.idempotencyKey,assignedDriverId:'anchor'})).code,409,'H04 provider replay')
+ assert.equal((await submit({...input,idempotencyKey:crypto.randomUUID(),isExternalProvider:true})).code,409,'H37')
+ const patch=(id,revision,status,extra={})=>req('orders/[id]','PATCH',{revision,status,...extra},id)
+ user={...driver,id:'secondS'}
+ assert.equal((await patch(stop.id,0,'PICKED_UP')).code,404,'C01')
+ user=driver
+ const batch=(items,confirmPickup=false)=>req('orders/batch-deliver','POST',{items,confirmPickup})
+ const items=[{id:stop.id,revision:0}]
+ assert.equal((await batch(items)).code,409,'C06 pickup confirmation')
+ assert.equal((await batch([...items,{id:'unavailable',revision:0}],true)).code,409)
+ assert.equal((await patch(stop.id,0,'PICKED_UP')).code,200)
+ assert.equal((await batch(items,true)).code,409,'C06 stale review')
+ assert.equal((await patch(stop.id,1,'IN_TRANSIT')).code,200)
+ assert.equal((await patch(stop.id,2,'FAILED',{failedReason:'Absent'})).code,200)
+ assert.equal((await patch(stop.id,3,'IN_TRANSIT')).code,200)
+ assert.equal((await patch(stop.id,4,'DELIVERED',{notes:'Confirmed'})).code,200)
+ assert.equal((await db.order.findUnique({where:{id:stop.id}})).deliveryNote,'Confirmed','M04')
+ assert.equal((await db.deliveryEvent.count({where:{orderId:stop.id}})),5)
+ user=admin
+ const fresh=async more=>(await submit({...input,deliveryAddress:crypto.randomUUID(),idempotencyKey:crypto.randomUUID(),...more})).data
+ const unseen=await fresh(), reviewed=await fresh(), cancelled=await fresh(),future=await fresh({scheduledDate:require('../src/lib/vancouverDate.ts').addDaysToDateKey(dateKey,1)})
+ await db.order.update({where:{id:cancelled.id},data:{status:'CANCELLED'}})
+ user=driver
+ assert.equal((await patch(cancelled.id,0,'PICKED_UP')).code,409,'C05')
+ assert.equal((await patch(future.id,0,'PICKED_UP')).code,409,'H35')
+ const selection=[{id:reviewed.id,revision:0}]
+ assert.equal((await batch(selection,true)).code,200)
+ assert.equal((await batch(selection,true)).code,200)
+ assert.equal((await db.order.findUnique({where:{id:unseen.id}})).status,'ASSIGNED')
+ user=admin
+ assert.equal((await req('users','DELETE',{userId:'dS'})).code,409,'H21')
  // CHECKS
  console.log('PostgreSQL route checks passed')
 }

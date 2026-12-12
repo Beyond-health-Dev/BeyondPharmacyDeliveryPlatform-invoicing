@@ -108,7 +108,7 @@ export default function OrdersList({
                   <tbody className="divide-y divide-hairline">
                     {orders.map((order) => (
                       <tr key={order.id} className={tableRow}>
-                        <td className="px-6 py-4 text-sm font-semibold text-navy">{order.patientName}</td>
+                        <td className="px-6 py-4 text-sm font-semibold text-navy">{order.patientName}{order.deliveryNote&&<span className="block text-sm font-normal">{order.deliveryNote}</span>}</td>
                         <td className="px-6 py-4 text-sm text-ink">{order.deliveryAddress}, {order.deliveryCity}</td>
                         <td className="px-6 py-4 text-sm text-ink">{order.deliveryZoneName}</td>
                         <td className="px-6 py-4 text-sm font-semibold text-navy tabular-nums">${order.priceAtCreation.toFixed(2)}</td>
@@ -149,7 +149,7 @@ export default function OrdersList({
                               patientName={order.patientName}
                             />
                           ) : (
-                            <OrderActions
+                            <OrderActions revision={order.revision??0} isInvoiced={order.isInvoiced} held={order.held}
                               orderId={order.id}
                               currentStatus={order.status}
                               currentDriverId={order.assignedDriverId}

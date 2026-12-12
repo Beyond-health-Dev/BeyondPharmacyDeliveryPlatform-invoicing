@@ -28,6 +28,7 @@ model Store {
 }
 
 model User {
+  provider String?
   authVersion Int @default(0)
   id           String   @id @default(cuid())
   email        String   @unique
@@ -169,6 +170,14 @@ model RecurringOrderSkip {
 }
 
 model Order {
+  occurrenceId String @default(dbgenerated("gen_random_uuid()::text")) @unique
+  revision Int @default(0)
+  extraDelivery Boolean @default(false)
+  requestHash String?
+
+  priorOrderId String? @unique
+  held Boolean @default(false)
+  deliveryNote String?
   // Preserve deprecated columns until retention review.
   hasFridgeItem Boolean @default(false) @ignore
   fridgeItemNote String? @ignore
@@ -298,6 +307,11 @@ model ExternalPlan {
 }
 
 model ExternalDispatch {
+  occurrenceId String @default(dbgenerated("gen_random_uuid()::text")) @unique
+  revision Int @default(0)
+  extraDelivery Boolean @default(false)
+  requestHash String?
+
   resolvedAt DateTime?
   // Preserve deprecated columns until retention review.
   hasFridgeItem Boolean @default(false) @ignore
@@ -391,4 +405,19 @@ model CleanupRun {
  finishedAt DateTime?
  state String @default("RUNNING")
  progress Json
+}
+
+model DeliveryEvent {
+ id String @id @default(cuid())
+ command String
+ storeId String
+ orderId String
+ actorId String
+ fromStatus String
+ status String
+ attempt Int
+ note String?
+ createdAt DateTime @default(now())
+ @@unique([orderId,command])
+ @@index([storeId,createdAt])
 }

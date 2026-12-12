@@ -37,7 +37,7 @@ export default async function DeliveriesPage({
   const [dateDeliveries, failedFromPreviousDays] = await Promise.all([
     prisma.order.findMany({
       where: {
-        assignedDriverId: session.user.id,
+        held:false,assignedDriverId: session.user.id,
         storeId: store.id,
         scheduledDate: { gte: selectedDate, lt: nextDay },
         status: { in: ["ASSIGNED", "PICKED_UP", "IN_TRANSIT", "DELIVERED", "FAILED"] },
@@ -47,10 +47,10 @@ export default async function DeliveriesPage({
     isToday
       ? prisma.order.findMany({
           where: {
-            assignedDriverId: session.user.id,
+            held:false,assignedDriverId: session.user.id,
             storeId: store.id,
             scheduledDate: { lt: today },
-            status: "FAILED",
+            status:{in:["FAILED","ASSIGNED","PICKED_UP","IN_TRANSIT"]},isInvoiced:false,
           },
           orderBy: { scheduledDate: "desc" },
         })
@@ -58,14 +58,14 @@ export default async function DeliveriesPage({
   ]);
 
   // Combine: failed from previous days first, then selected date's
-  const allDeliveries = [...failedFromPreviousDays, ...dateDeliveries];
+  const allDeliveries = [...failedFromPreviousDays, ...dateDeliveries.filter(d=>!(d.status==="FAILED"&&d.isInvoiced))];
 
   const pending = allDeliveries.filter(
     (d) => d.status !== "DELIVERED"
   );
   const completed = allDeliveries.filter((d) => d.status === "DELIVERED");
   const failed = allDeliveries.filter((d) => d.status === "FAILED");
-  const eligibleForBatchDeliver = allDeliveries.filter(
+  const eligibleForBatchDeliver = dateDeliveries.filter(
     (d) => ["ASSIGNED", "PICKED_UP", "IN_TRANSIT"].includes(d.status)
   ).length;
 
@@ -86,7 +86,7 @@ export default async function DeliveriesPage({
       completedCount={completed.length}
       failedCount={failed.length}
       deliveries={allDeliveries.map((d) => ({
-          id: d.id,
+          id: d.id,revision:d.revision,
           patientName: d.patientName,
           deliveryAddress: d.deliveryAddress,
           deliveryCity: d.deliveryCity,

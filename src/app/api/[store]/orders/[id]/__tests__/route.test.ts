@@ -14,7 +14,7 @@ vi.mock("@/lib/auth", () => ({ auth: mocks.auth }));
 vi.mock("@/lib/store", () => ({ resolveStore: mocks.resolveStore }));
 vi.mock("@/lib/db", () => {
   const client = {
-    order: { findUnique: mocks.findOrder, update: mocks.updateOrder },
+    deliveryEvent:{findUnique:vi.fn(),create:vi.fn()},order: { findFirst: mocks.findOrder, updateMany: mocks.updateOrder },
     user: { findUnique: mocks.findUser },
     notification: { create: mocks.createNotification },
   };
@@ -25,7 +25,7 @@ import { PATCH } from "../route";
 
 const store = { id: "store_surrey", slug: "surrey", name: "Beyond Pharmacy Surrey", isActive: true };
 const order = {
-  id: "o1",
+  id: "o1",revision:0,
   storeId: store.id,
   status: "PENDING",
   patientName: "Riley Chen",
@@ -43,7 +43,7 @@ function patch(body: object) {
   return PATCH(
     new NextRequest("http://localhost/api/surrey/orders/o1", {
       method: "PATCH",
-      body: JSON.stringify(body),
+      body: JSON.stringify({revision:0,...body}),
       headers: { "Content-Type": "application/json" },
     }),
     { params: Promise.resolve({ store: "surrey", id: "o1" }) }
@@ -55,7 +55,7 @@ beforeEach(() => {
   mocks.resolveStore.mockResolvedValue(store);
   mocks.auth.mockResolvedValue({ user: { id: "admin_1", role: "PHARMACY_ADMIN", storeId: store.id } });
   mocks.findOrder.mockResolvedValue(order);
-  mocks.updateOrder.mockImplementation(async ({ data }) => ({ ...order, ...data }));
+  mocks.updateOrder.mockImplementation(async ({ data }) => ({ count:1,...order, ...data }));
   mocks.findUser.mockResolvedValue(activeDriver);
 });
 
@@ -95,10 +95,11 @@ describe("PATCH /api/[store]/orders/[id] driver assignment", () => {
     expect(mocks.updateOrder.mock.calls[0][0].data).toMatchObject({ assignedDriverId: "driver_1", status: "ASSIGNED" });
   });
 
-  it("still accepts a null driver", async () => {
+  it("rejects ambiguous null assignments", async () => {
     const res = await patch({ assignedDriverId: null });
 
-    expect(res.status).toBe(200);
+    expect(res.status).toBe(409);
+    expect(mocks.updateOrder).not.toHaveBeenCalled();
     expect(mocks.findUser).not.toHaveBeenCalled();
   });
 
@@ -107,6 +108,7 @@ describe("PATCH /api/[store]/orders/[id] driver assignment", () => {
     mocks.findOrder.mockResolvedValue({ ...order, status: "ASSIGNED", assignedDriverId: "driver_1" });
 
     expect((await patch({ status: "PICKED_UP" })).status).toBe(200);
+    mocks.findOrder.mockResolvedValue({...order,status:"IN_TRANSIT",assignedDriverId:"driver_1"});
     expect((await patch({ status: "FAILED", failedReason: "No answer" })).status).toBe(200);
     expect(mocks.findUser).not.toHaveBeenCalled();
     expect(mocks.createNotification).toHaveBeenCalledTimes(2);

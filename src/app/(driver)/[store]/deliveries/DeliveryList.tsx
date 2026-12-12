@@ -16,7 +16,7 @@ import {
 import { toneBadgeClasses } from "@/lib/statusTheme";
 
 interface SerializedDelivery {
-  id: string;
+  id: string;revision?:number;
   patientName: string;
   deliveryAddress: string;
   deliveryCity: string;
@@ -32,13 +32,13 @@ interface SerializedDelivery {
 export default function DeliveryList({
   deliveries,
   storeSlug,
-  selectedDate,
+  selectedDate,todayKey,
   isToday,
   eligibleForBatchDeliver,
 }: {
   deliveries: SerializedDelivery[];
   storeSlug: string;
-  selectedDate: string;
+  selectedDate: string;todayKey?:string;
   isToday: boolean;
   eligibleForBatchDeliver: number;
 }) {
@@ -56,6 +56,7 @@ export default function DeliveryList({
     );
   });
 
+  const batch=filtered.filter(d=>d.scheduledDate.startsWith(selectedDate)&&["ASSIGNED","PICKED_UP","IN_TRANSIT"].includes(d.status));
   const active = filtered.filter((d) => d.status !== "DELIVERED");
   const delivered = filtered.filter((d) => d.status === "DELIVERED");
 
@@ -78,8 +79,8 @@ export default function DeliveryList({
       >
         <div className="flex items-start justify-between gap-2">
           <div className="min-w-0 flex-1">
-            <p className="font-semibold text-navy truncate">
-              {delivery.patientName}
+            <p className="font-semibold text-navy break-words">
+              {delivery.patientName} <small>#{delivery.id.slice(-6)}</small>
             </p>
             <p className={cn("text-sm mt-1 break-words", secondaryText)}>
               {delivery.deliveryAddress}
@@ -124,8 +125,8 @@ export default function DeliveryList({
           </Link>
         )}
 
-        {delivery.status === "ASSIGNED" && (
-          <PickUpButton orderId={delivery.id} storeSlug={storeSlug} />
+        {delivery.status === "ASSIGNED" && deliveryDay<=(todayKey??selectedDate) && (
+          <PickUpButton revision={delivery.revision??0} orderId={delivery.id} storeSlug={storeSlug} />
         )}
 
         {(delivery.status === "PICKED_UP" ||
@@ -152,10 +153,10 @@ export default function DeliveryList({
 
   return (
     <div>
-      {isToday && eligibleForBatchDeliver > 0 && (
+      {isToday && batch.length>0 && eligibleForBatchDeliver > 0 && (
         <BatchDeliverButton
           storeSlug={storeSlug}
-          eligibleCount={eligibleForBatchDeliver}
+          items={batch}
         />
       )}
 

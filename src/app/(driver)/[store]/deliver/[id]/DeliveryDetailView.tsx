@@ -3,7 +3,7 @@ import PageHeader from "@/components/ui/PageHeader";
 import { card, pageTitle, statusBadgeClasses } from "@/lib/portalStyles";
 
 export interface DeliveryDetailOrder {
-  id: string;
+  id: string;revision?:number;
   status: string;
   patientName: string;
   deliveryAddress: string;
@@ -57,7 +57,7 @@ export default function DeliveryDetailView({
         )}
       </div>
 
-      <DeliveryForm
+      <DeliveryForm revision={order.revision??0}
         orderId={order.id}
         currentStatus={order.status}
         attemptCount={order.attemptCount}

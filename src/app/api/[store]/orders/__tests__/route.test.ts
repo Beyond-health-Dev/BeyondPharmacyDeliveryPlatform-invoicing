@@ -196,7 +196,7 @@ describe("POST /api/[store]/orders, Anchor order saved again with the same reque
   });
 
   it("returns the held order for a replay of the same save", async () => {
-    table.addRow({ idempotencyKey: KEY, status: "SCHEDULED", scheduledDate: new Date("2026-11-23T00:00:00.000Z") });
+    expect((await save("2026-11-23")).status).toBe(201);
 
     const { status, body } = await save("2026-11-23");
 

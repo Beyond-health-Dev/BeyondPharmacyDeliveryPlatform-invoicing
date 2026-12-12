@@ -71,7 +71,7 @@ export default async function OrdersPage({
   const total = orderTotal + externalTotal;
   const serializedOrders: SerializedOrder[] = [
     ...orders.map((order) => ({
-      id: order.id,
+      id: order.id,revision:order.revision,isInvoiced:order.isInvoiced,deliveryNote:order.deliveryNote,held:order.held,
       patientName: order.patientName,
       deliveryAddress: order.deliveryAddress,
       deliveryCity: order.deliveryCity,

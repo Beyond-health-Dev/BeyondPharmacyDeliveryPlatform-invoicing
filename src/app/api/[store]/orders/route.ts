@@ -1,5 +1,6 @@
 import { requireStoreAdmin } from "@/lib/storeAccess";
 import { NextRequest, NextResponse } from "next/server";
+import { createHash } from "node:crypto";
 import { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/db";
 import { resolveStore } from "@/lib/store";
@@ -12,7 +13,7 @@ import {
 import { orderMatchesDuplicate } from "@/lib/orderDuplicate";
 import {
   parseScheduledDateKey,
-  shouldRouteToSpoke,
+  getSpokeProviderUserIds,
   SpokeDispatchError,
 } from "@/lib/spoke";
 import {
@@ -134,11 +135,21 @@ export async function POST(
 
   // Idempotency: if a previous request with this key already produced an order,
   // return it instead of inserting again.
+  const requestHash=createHash("sha256").update(JSON.stringify([store.id,data])).digest("hex");
+  const savedExternal=await prisma.externalDispatch.findUnique({where:{idempotencyKey:data.idempotencyKey}});
+  const conflict=()=>NextResponse.json({error:"This submission has already been used. Check Orders before creating another delivery.",reconcile:true},{status:409});
+  if(savedExternal){
+    if(savedExternal.storeId!==store.id)return conflict();
+    if(savedExternal.status==="CANCELLED" || savedExternal.scheduledDate.toISOString().slice(0,10)!==data.scheduledDate)
+      return NextResponse.json({error:alreadySavedConflict(savedExternal).message,external:true,reconcile:true},{status:409});
+    if(savedExternal.requestHash!==requestHash)return conflict();
+    return NextResponse.json(buildExternalDispatchResponse(savedExternal));
+  }
   const existing = await prisma.order.findUnique({
     where: { idempotencyKey: data.idempotencyKey },
   });
   if (existing) {
-    if (existing.storeId !== store.id) {
+    if (existing.storeId !== store.id || existing.requestHash!==requestHash) {
       return NextResponse.json(
         { error: "Idempotency key conflict" },
         { status: 409 }
@@ -148,7 +159,7 @@ export async function POST(
   }
 
   const zone = await prisma.deliveryZone.findUnique({
-    where: { id: data.deliveryZoneId, storeId: store.id },
+    where: { id: data.deliveryZoneId, storeId: store.id,isActive:true },
   });
   if (!zone) {
     return NextResponse.json({ error: "Invalid delivery zone" }, { status: 400 });
@@ -164,6 +175,7 @@ export async function POST(
     );
   }
 
+  let routeToSpoke=false;
   let assignedDriverId: string | null = null;
   let assignedDriver: { id: string; name: string; email: string } | null = null;
   if (data.assignedDriverId) {
@@ -173,7 +185,7 @@ export async function POST(
         id: true,
         name: true,
         email: true,
-        role: true,
+        role: true, provider:true,
         isActive: true,
         storeId: true,
       },
@@ -181,6 +193,8 @@ export async function POST(
     if (!driver || driver.role !== "DRIVER" || !driver.isActive || driver.storeId !== store.id) {
       return NextResponse.json({ error: "Invalid driver" }, { status: 400 });
     }
+    routeToSpoke=getSpokeProviderUserIds().has(driver.id);
+    if((driver.provider==="SPOKE"&&!routeToSpoke) || (driver.provider==="INTERNAL"&&routeToSpoke) || (!routeToSpoke && (data.isExternalProvider || data.delivery_company==="Spoke_Partner"))) return NextResponse.json({error:"Provider settings changed. Check routing before submitting."},{status:409});
     assignedDriverId = driver.id;
     assignedDriver = {
       id: driver.id,
@@ -223,11 +237,7 @@ export async function POST(
   const instructions = data.instructions || null;
   const scheduledDate = scheduledDateRange.scheduledDate;
   const scheduledDateKey = parseScheduledDateKey(data.scheduledDate, scheduledDate);
-  const routeToSpoke = shouldRouteToSpoke({
-    assignedDriverId,
-    isExternalProvider: data.isExternalProvider === true,
-    deliveryCompany: cleanOptionalText(data.delivery_company),
-  });
+  if(scheduledDateKey<getVancouverDeliveryDateInfo().dateKey)return NextResponse.json({error:"Select today or a future date."},{status:400});
 
   const [sameDayOrders, sameDayDispatches] = await Promise.all([
     prisma.order.findMany({
@@ -378,6 +388,7 @@ export async function POST(
           : dispatchOrderToSpoke;
 
       const result = await sendToSpoke({
+        requestHash,extraDelivery:data.allowDuplicate,
         idempotencyKey: data.idempotencyKey,
         patientId,
         store: {
@@ -433,6 +444,7 @@ export async function POST(
 
       return tx.order.create({
         data: {
+          requestHash,extraDelivery:data.allowDuplicate,
           idempotencyKey: data.idempotencyKey,
           patientId: finalPatientId,
           patientName,
@@ -465,10 +477,11 @@ export async function POST(
       const winner = await prisma.order.findUnique({
         where: { idempotencyKey: data.idempotencyKey },
       });
-      if (winner && winner.storeId === store.id) {
+      if (winner && winner.storeId === store.id && winner.requestHash===requestHash) {
         return NextResponse.json(winner, { status: 200 });
       }
     }
+    if(String(err).includes("DUPLICATE_") || (err instanceof Prisma.PrismaClientKnownRequestError && err.code==="P2002")) return conflict();
     throw err;
   }
 }

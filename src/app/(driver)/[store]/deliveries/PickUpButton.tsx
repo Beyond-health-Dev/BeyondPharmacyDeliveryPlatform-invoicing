@@ -5,10 +5,10 @@ import { useRouter } from "next/navigation";
 import { primaryButtonFull } from "@/lib/portalStyles";
 
 export default function PickUpButton({
-  orderId,
+  orderId,revision,
   storeSlug,
 }: {
-  orderId: string;
+  orderId: string;revision:number;
   storeSlug: string;
 }) {
   const router = useRouter();
@@ -22,7 +22,7 @@ export default function PickUpButton({
       const res = await fetch(`/api/${storeSlug}/orders/${orderId}`, {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ status: "PICKED_UP" }),
+        body: JSON.stringify({ status: "PICKED_UP",revision }),
       });
       if (!res.ok) {
         const data = await res.json().catch(() => null);

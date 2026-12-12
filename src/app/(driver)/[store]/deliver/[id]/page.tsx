@@ -1,3 +1,4 @@
+import {vancouverTodayKey} from "@/lib/vancouverDate";
 import { prisma } from "@/lib/db";
 import { auth } from "@/lib/auth";
 import { resolveStore } from "@/lib/store";
@@ -20,9 +21,9 @@ export default async function DeliverPage({
     where: { id, assignedDriverId: session.user.id },
   });
 
-  if (!order || order.storeId !== store.id || order.status === "DELIVERED" || order.status === "CANCELLED" || order.status === "PENDING") {
+  if (!order || order.held || order.isInvoiced || order.scheduledDate>new Date(vancouverTodayKey()) || order.storeId !== store.id || order.status === "DELIVERED" || order.status === "CANCELLED" || order.status === "PENDING") {
     notFound();
   }
 
-  return <DeliveryDetailView storeSlug={store.slug} order={order} />;
+  return <DeliveryDetailView storeSlug={store.slug} order={{id:order.id,status:order.status,patientName:order.patientName,deliveryAddress:order.deliveryAddress,deliveryCity:order.deliveryCity,deliveryPostalCode:order.deliveryPostalCode,instructions:order.instructions,failedReason:order.failedReason,attemptCount:order.attemptCount,revision:order.revision}} />;
 }

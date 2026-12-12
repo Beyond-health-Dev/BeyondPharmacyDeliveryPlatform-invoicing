@@ -57,7 +57,7 @@ export default function DeliveriesView({
         </p>
       </PageHeader>
 
-      <DeliveryList
+      <DeliveryList todayKey={todayKey}
         deliveries={deliveries}
         storeSlug={storeSlug}
         selectedDate={currentDateStr}

@@ -22,7 +22,7 @@ export function orderMatchesDuplicate(
   order: DuplicateMatchFields,
   input: DuplicateMatchFields
 ) {
-  const samePatient = input.patientId
+  const samePatient = input.patientId && order.patientId
     ? order.patientId === input.patientId
     : normalizeDuplicateText(order.patientName) ===
       normalizeDuplicateText(input.patientName);

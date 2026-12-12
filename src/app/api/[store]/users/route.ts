@@ -44,7 +44,12 @@ export async function DELETE(
   }
 
   // Soft-delete: deactivate driver and clean up references
-  await prisma.$transaction(async (tx) => {
+  const deactivated=await prisma.$transaction(async (tx) => {
+    await tx.$queryRawUnsafe('SELECT id FROM "User" WHERE id=$1 FOR UPDATE',userId);
+    const open=await tx.order.count({where:{storeId:store.id,assignedDriverId:userId,status:{in:["ASSIGNED","PENDING","PICKED_UP","IN_TRANSIT"]}}});
+    if(open)return open;
+    await tx.recurringOrder.updateMany({where:{storeId:store.id,assignedDriverId:userId},data:{assignedDriverId:null}});
+
     await tx.user.update({
       where: { id: userId },
       data: { isActive: false },
@@ -65,7 +70,9 @@ export async function DELETE(
       },
       data: { assignedDriverId: null, status: "PENDING" },
     });
+    return 0;
   });
+  if(deactivated)return NextResponse.json({error:"Resolve or transfer "+deactivated+" open deliveries first."},{status:409});
 
   return NextResponse.json({ message: "Driver account deactivated" });
 }
