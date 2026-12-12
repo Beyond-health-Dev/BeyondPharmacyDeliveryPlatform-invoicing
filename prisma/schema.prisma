@@ -232,6 +232,10 @@ model Order {
 }
 
 model Invoice {
+  previewHash String? @unique
+  finalizedAt DateTime?
+  totalCents Int?
+  adjustments InvoiceAdjustment[]
   id            String   @id @default(cuid())
   invoiceNumber String   @unique
   periodStart   DateTime
@@ -252,6 +256,7 @@ model Invoice {
 }
 
 model InvoiceLineItem {
+  amountCents Int?
   id          String  @id @default(cuid())
   invoiceId   String
   invoice     Invoice @relation(fields: [invoiceId], references: [id])
@@ -458,4 +463,21 @@ model GenerationRun {
  updatedAt DateTime @updatedAt
  result Json?
  @@index([storeId,serviceDate,status])
+}
+
+model InvoiceCounter {
+  prefix String @id
+  value Int
+}
+
+model InvoiceAdjustment {
+  id String @id @default(cuid())
+  requestKey String @unique
+  invoiceId String
+  invoice Invoice @relation(fields:[invoiceId],references:[id])
+  actorId String
+  amountCents Int
+  reason String
+  createdAt DateTime @default(now())
+  @@index([invoiceId,createdAt])
 }

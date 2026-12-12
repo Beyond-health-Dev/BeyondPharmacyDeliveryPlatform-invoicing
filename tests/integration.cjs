@@ -156,6 +156,45 @@ async function main(){
  assert.equal(calls.length,before+1,'H08')
   await require('../src/lib/reconcile.ts').sweep()
  assert.equal((await courier()).status,'DELIVERED')
+  const preview=(driverId,start=dateKey,store='surrey')=>req('invoices/preview','GET',undefined,undefined,store,'?start='+start+'&end='+start+'&driverId='+driverId)
+ const issue=(driverId,digest,start=dateKey,store='surrey')=>req('invoices','POST',{periodStart:start,periodEnd:start,driverId,digest},undefined,store)
+ const stale=await preview('dS')
+ const late=await fresh()
+ await db.order.update({where:{id:late.id},data:{status:'FAILED',failedReason:'No answer',completedAt:new Date()}})
+ assert.equal((await issue('dS',stale.data.digest)).code,409,'H18')
+ assert.equal((await req('zones','POST',{name:rid,price:0.105})).code,400,'M08')
+ const clean=await preview('dS')
+ assert.ok(clean.data.orders.some(o=>o.status==='FAILED'))
+ assert.equal(clean.data.orders.filter(o=>o.id===stop.id).length,1,'One charge after reattempt')
+ const legacy={...profile,storeId:'A',deliveryZoneId:'zA',createdById:'adminA',assignedDriverId:'dA',patientName:'Historical '+rid,deliveryAddress:rid,status:'DELIVERED',deliveryZoneName:'Test',priceAtCreation:10.1,completedAt:new Date('2024-01-02'),scheduledDate:new Date('2024-01-02')}
+ delete legacy.activeDays;delete legacy.holdEnd;delete legacy.isOnHold
+ const old=await db.order.create({data:legacy})
+ user={...admin,storeId:null}
+ const otherPreview=await preview('dA','2024-01-02','abbotsford')
+ const [invoiceS,invoiceA]=await Promise.all([issue('dS',clean.data.digest),issue('dA',otherPreview.data.digest,'2024-01-02','abbotsford')])
+ assert.equal(invoiceS.code,201);assert.equal(invoiceA.code,201)
+ assert.notEqual(invoiceS.data.invoiceNumber,invoiceA.data.invoiceNumber,'H16')
+ assert.equal(invoiceS.data.status,'FINALIZED','M27')
+ assert.equal(invoiceA.data.totalCents,1010)
+ assert.equal((await issue('dS',clean.data.digest)).data.id,invoiceS.data.id)
+ user=driver
+ assert.equal((await patch(late.id,2,'IN_TRANSIT')).code,409,'H17 billed')
+ user=admin
+ const correction={requestKey:crypto.randomUUID(),amount:-1.05,reason:'Test credit'}
+ const correct=()=>req('invoices/[id]/adjustments','POST',correction,invoiceS.data.id)
+ assert.equal((await correct()).data.id,(await correct()).data.id)
+ const userA=await db.user.findUniqueOrThrow({where:{id:'adminA'}})
+ user=userA
+ const pdf=()=>req('invoices/[id]/pdf','GET',undefined,invoiceA.data.id,'abbotsford')
+ assert.ok((await pdf()).data.startsWith('%PDF'))
+ const attempt=await clock.purgeOldInvoicedOrders()
+ assert.equal(attempt.success,true)
+ assert.equal(await db.order.findUnique({where:{id:old.id}}),null)
+ const retained=await db.invoiceLineItem.findMany({where:{invoiceId:invoiceA.data.id}})
+ assert.equal(retained.length,1,'C07');assert.equal(retained[0].amountCents,1010)
+ assert.equal(retained[0].orderId,null)
+ assert.ok((await pdf()).data.startsWith('%PDF'))
+ user=admin
  // CHECKS
  console.log('PostgreSQL route checks passed')
 }

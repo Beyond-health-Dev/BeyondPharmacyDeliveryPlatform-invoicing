@@ -1,3 +1,4 @@
+import {validMoney} from "@/lib/billing";
 import { requireStoreAdmin } from "@/lib/storeAccess";
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/db";
@@ -27,9 +28,9 @@ export async function PATCH(
 
   const updateData: Record<string, unknown> = {};
   if (body.price !== undefined) {
-    if (typeof body.price !== "number" || !Number.isFinite(body.price) || body.price < 0) {
+    if (typeof body.price !== "number" || !validMoney(body.price) || body.price < 0) {
       return NextResponse.json(
-        { error: "price must be a non-negative number" },
+        { error: "Enter a non-negative price with at most two decimal places" },
         { status: 400 }
       );
     }
