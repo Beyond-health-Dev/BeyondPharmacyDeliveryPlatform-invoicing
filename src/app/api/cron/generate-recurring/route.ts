@@ -25,15 +25,39 @@ function parseContinuation(value: string | null) {
   return Math.min(parsed, MAX_CONTINUATIONS);
 }
 
+// The continuation carries a server credential. Only use a configured server
+// origin, and never derive the destination from incoming headers or the URL.
+function continuationUrl(attempt: number): URL | null {
+  if (attempt >= MAX_CONTINUATIONS) return null;
+  const configured = process.env.AUTH_URL?.trim();
+  const productionHost =
+    process.env.VERCEL_ENV === "production" ? process.env.VERCEL_PROJECT_PRODUCTION_URL?.trim() : undefined;
+  if (!configured && !productionHost) return null;
+  try {
+    const base = new URL(configured || "https://" + productionHost);
+    if (
+      base.protocol !== "https:" ||
+      base.username ||
+      base.password ||
+      base.pathname !== "/" ||
+      base.search ||
+      base.hash
+    )
+      return null;
+    const url = new URL("/api/cron/generate-recurring", base);
+    url.searchParams.set("continuation", String(attempt + 1));
+    return url;
+  } catch {
+    return null;
+  }
+}
+
 export async function GET(req: NextRequest) {
   const authHeader = req.headers.get("authorization");
   const cronSecret = process.env.CRON_SECRET;
 
   if (!cronSecret) {
-    return NextResponse.json(
-      { error: "CRON_SECRET is not configured" },
-      { status: 500 }
-    );
+    return NextResponse.json({ error: "CRON_SECRET is not configured" }, { status: 500 });
   }
 
   if (authHeader !== `Bearer ${cronSecret}`) {
@@ -54,39 +78,40 @@ export async function GET(req: NextRequest) {
     });
   }
 
+  const kickUrl = continuationUrl(attempt);
   const result = await generateRecurringOrders(now, {
     timeBudgetMs: LEG_TIME_BUDGET_MS,
     // Stalled-dispatch alerts fire at most once per day, on the first leg.
     runStallWatchdog: attempt === 0,
-    autoContinuing: attempt < MAX_CONTINUATIONS,
+    autoContinuing: !!kickUrl,
     // Staff get one heads-up on the first incomplete leg and one more if the
     // chain exhausts; middle legs stay silent.
-    notifyOnIncomplete: attempt === 0 || attempt >= MAX_CONTINUATIONS,
+    notifyOnIncomplete: attempt === 0 || !kickUrl,
   });
 
-  if (result.unprocessed > 0 && attempt < MAX_CONTINUATIONS) {
-    const base =
-      process.env.AUTH_URL?.trim().replace(/\/$/, "") || req.nextUrl.origin;
-    const kickUrl = `${base}/api/cron/generate-recurring?continuation=${attempt + 1}`;
-
+  if (result.unprocessed > 0 && kickUrl) {
     // Kick the next leg after this response is sent. The short abort only
     // closes our side of the connection — once the request reaches the
     // deployment, the continuation invocation runs to completion on its own.
     after(async () => {
       console.log(
-        `[CRON] Starting continuation ${attempt + 1} for ${result.unprocessed} remaining profile(s)`
+        `[CRON] Starting continuation ${attempt + 1} for ${result.unprocessed} remaining profile(s)`,
       );
       try {
-        const continuation=await fetch(kickUrl, {
+        const continuation = await fetch(kickUrl, {
           headers: { authorization: `Bearer ${cronSecret}` },
           cache: "no-store",
+          redirect: "error",
           signal: AbortSignal.timeout(3000),
         });
-        if(!continuation.ok)throw Error("Continuation not accepted");
+        if (!continuation.ok) throw Error("Continuation not accepted");
       } catch (err) {
         // TimeoutError is the expected path (we abort our side on purpose).
         if (!(err instanceof Error && err.name === "TimeoutError")) {
-          console.error("[CRON] Failed to start continuation run:", err);
+          console.error(
+            "[CRON] Failed to start continuation run",
+            err instanceof Error ? err.name : "RequestError",
+          );
         }
       }
     });
