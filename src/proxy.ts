@@ -29,6 +29,7 @@ const authProxy = auth((req) => {
 
   // Require auth for everything else
   if (!isLoggedIn) {
+    if (pathname.startsWith("/api/")) return NextResponse.json({error:"Sign in again"},{status:401});
     return NextResponse.redirect(new URL("/login", req.url));
   }
 
@@ -61,6 +62,7 @@ const authProxy = auth((req) => {
     return NextResponse.redirect(new URL("/", req.url));
   }
 
+  if (storeSlug && storeSlug !== pathStore) return NextResponse.redirect(new URL("/",req.url));
   const section = pathParts[1]; // e.g., "dashboard", "deliveries"
 
   // Pharmacy admin routes

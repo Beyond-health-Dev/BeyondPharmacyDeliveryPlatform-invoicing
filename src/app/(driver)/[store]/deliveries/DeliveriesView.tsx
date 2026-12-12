@@ -1,5 +1,5 @@
 import type { ComponentProps } from "react";
-import DeliveryPoller from "./DeliveryPoller";
+import DeliveryPoller from "@/components/DeliveryPoller";
 import DateNavigation from "./DeliveryDateNavigation";
 import DeliveryList from "./DeliveryList";
 import PageHeader from "@/components/ui/PageHeader";
@@ -18,7 +18,7 @@ export default function DeliveriesView({
   failedCount,
   deliveries,
   eligibleForBatchDeliver,
-  poll = true,
+  poll = true,version,
 }: {
   storeSlug: string;
   currentDateStr: string;
@@ -30,11 +30,11 @@ export default function DeliveriesView({
   failedCount: number;
   deliveries: ComponentProps<typeof DeliveryList>["deliveries"];
   eligibleForBatchDeliver: number;
-  poll?: boolean;
+  poll?: boolean;version?:string;
 }) {
   return (
     <div>
-      {poll && <DeliveryPoller />}
+      {poll && version && <DeliveryPoller storeSlug={storeSlug} version={version}/>}
       <DateNavigation
         storeSlug={storeSlug}
         currentDate={currentDateStr}
@@ -57,7 +57,7 @@ export default function DeliveriesView({
         </p>
       </PageHeader>
 
-      <DeliveryList
+      <DeliveryList todayKey={todayKey}
         deliveries={deliveries}
         storeSlug={storeSlug}
         selectedDate={currentDateStr}

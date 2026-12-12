@@ -11,7 +11,15 @@ const mocks = vi.hoisted(() => ({
 vi.mock("@/lib/auth", () => ({ auth: mocks.auth }));
 vi.mock("@/lib/store", () => ({ resolveStore: mocks.resolveStore }));
 vi.mock("@/lib/db", () => ({
-  prisma: { recurringOrder: { findUnique: mocks.findUnique, update: mocks.update } },
+  prisma: {
+    $transaction<T>(fn: (tx: unknown) => T) {
+      return fn(this);
+    },
+    $queryRawUnsafe: async () => [],
+    order: { updateMany: vi.fn(), updateManyAndReturn: async () => [] },
+    externalDispatch: { updateManyAndReturn: async () => [] },
+    recurringOrder: { findUnique: mocks.findUnique, update: mocks.update },
+  },
 }));
 
 import { PATCH } from "../route";
@@ -25,7 +33,7 @@ function patch(body: object) {
       body: JSON.stringify(body),
       headers: { "Content-Type": "application/json" },
     }),
-    { params: Promise.resolve({ store: "surrey", id: "rec_1" }) }
+    { params: Promise.resolve({ store: "surrey", id: "rec_1" }) },
   );
 }
 
@@ -34,7 +42,13 @@ describe("PATCH /api/[store]/recurring/[id] vacation hold", () => {
     vi.clearAllMocks();
     mocks.resolveStore.mockResolvedValue(store);
     mocks.auth.mockResolvedValue({ user: { id: "admin_1", role: "PHARMACY_ADMIN", storeId: store.id } });
-    mocks.findUnique.mockResolvedValue({ id: "rec_1", storeId: store.id, isActive: true, activeDays: "[1,3,5]" });
+    mocks.findUnique.mockResolvedValue({
+      updatedAt: new Date(0),
+      id: "rec_1",
+      storeId: store.id,
+      isActive: true,
+      activeDays: "[1,3,5]",
+    });
     mocks.update.mockImplementation(async ({ data }) => ({ id: "rec_1", ...data }));
   });
 

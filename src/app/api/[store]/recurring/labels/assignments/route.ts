@@ -78,7 +78,7 @@ export async function PUT(
   // The same profiles, and days, as the Recurring page and the label PDFs.
   const recurringOrders = await prisma.recurringOrder.findMany({
     where: { storeId: store.id, isActive: true },
-    select: { ...recurringDuplicateSelect, labelSheets: true },
+    select: { ...recurringDuplicateSelect, labelSheets: true,updatedAt:true },
     orderBy: [{ createdAt: "asc" }, { id: "asc" }],
   });
   const visibleDays = new Map(
@@ -86,6 +86,9 @@ export async function PUT(
   );
 
   // One write per stored value: null (automatic) or the JSON text.
+  const versions=new Map(recurringOrders.map(o=>[o.id,o.updatedAt]));
+  const conflicts=request.assignments.filter(({id})=>versions.has(id)&&versions.get(id)?.toISOString()!==body.versions?.[id]);
+  if(conflicts.length)return NextResponse.json({error:"Profiles changed. Reload label sheets before saving.",conflicts:conflicts.map(x=>x.id)},{status:409});
   const idsByValue = new Map<string | null, string[]>();
   for (const { id, sheets } of request.assignments) {
     const activeDays = visibleDays.get(id);
@@ -97,20 +100,25 @@ export async function PUT(
     idsByValue.set(value, [...(idsByValue.get(value) ?? []), id]);
   }
 
+  const changed=new Error("Label sheets changed");
   let updated = 0;
   if (idsByValue.size > 0) {
     try {
-      const results = await prisma.$transaction(
-        [...idsByValue].map(([labelSheets, ids]) =>
-          prisma.recurringOrder.updateMany({
+      updated=await prisma.$transaction(async tx=>{
+        let written=0;
+        for(const [labelSheets,ids] of idsByValue){
+          const result=await tx.recurringOrder.updateMany({
             // Still active: one deactivated since the read counts as missing.
-            where: { storeId: store.id, id: { in: ids }, isActive: true },
+            where: { storeId: store.id, id: { in: ids },OR:ids.map(id=>({id,updatedAt:versions.get(id)})), isActive: true },
             data: { labelSheets },
-          })
-        )
-      );
-      updated = results.reduce((sum, result) => sum + result.count, 0);
+          });
+          if(result.count!==ids.length)throw changed;
+          written+=result.count;
+        }
+        return written;
+      });
     } catch (err) {
+      if(err===changed)return NextResponse.json({error:"Profiles changed. Reload the sheets. Nothing saved."},{status:409});
       // All or nothing: the transaction has written none of the changes.
       console.error("[Recurring labels] Saving label sheets failed:", err);
       return NextResponse.json(

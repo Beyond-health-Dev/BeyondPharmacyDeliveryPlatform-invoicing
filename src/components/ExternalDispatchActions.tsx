@@ -9,7 +9,7 @@ import { cn, dangerLinkButton, linkButton, tintedLinkButton } from "@/lib/portal
 
 interface ExternalDispatchActionsProps {
   dispatchId: string | null;
-  currentStatus: string;
+  currentStatus: string;needsReview?:boolean;
   canCancel: boolean;
   // A stop is recorded at Anchor (the cancel confirmation says it is removed).
   hasAnchorStop?: boolean;
@@ -24,7 +24,7 @@ interface ExternalDispatchActionsProps {
 
 export default function ExternalDispatchActions({
   dispatchId,
-  currentStatus,
+  currentStatus,needsReview,
   canCancel,
   hasAnchorStop = false,
   storeSlug,
@@ -43,6 +43,7 @@ export default function ExternalDispatchActions({
   // pressed button goes away once the page refreshes.
   const wrapperRef = useRef<HTMLDivElement>(null);
 
+  const reconcile=needsReview||["PENDING","STOP_CREATED"].includes(currentStatus);
   const actions = externalDispatchActions({ dispatchId, status: currentStatus, canCancel });
 
   // `send` resolves true when the action went through.
@@ -66,8 +67,8 @@ export default function ExternalDispatchActions({
     if (inFlight.current) return;
     if (
       !(await confirm({
-        message: "Send this order to Anchor again?",
-        confirmLabel: "Send again",
+        message:reconcile?"Check the existing stop with Anchor? No new stop will be sent.":"Send this order to Anchor again?",
+        confirmLabel:reconcile?"Check stop":"Send again",
         cancelLabel: "Don't send",
       }))
     ) {
@@ -143,10 +144,10 @@ export default function ExternalDispatchActions({
   let content: ReactNode = noAction;
   if (currentStatus === "CANCELLED") {
     content = <span className="text-xs font-semibold text-ink">Cancelled</span>;
-  } else if (actions.retry || actions.cancel) {
+  } else if (reconcile || actions.retry || actions.cancel) {
     content = (
       <>
-        {actions.retry && (
+        {(reconcile||actions.retry) && (
           <button
             type="button"
             onClick={retryDispatch}
@@ -154,7 +155,7 @@ export default function ExternalDispatchActions({
             aria-label={`${loading === "retry" ? "Retrying" : "Retry"} order for ${patientName}`}
             className={cn(onAttentionRow ? tintedLinkButton : linkButton, "text-xs")}
           >
-            {loading === "retry" ? "Retrying..." : "Retry"}
+            {reconcile?"Reconcile":loading === "retry" ? "Retrying..." : "Retry"}
           </button>
         )}
         {actions.cancel && (

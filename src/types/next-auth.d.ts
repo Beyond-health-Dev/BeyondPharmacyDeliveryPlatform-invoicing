@@ -2,6 +2,7 @@ import "next-auth";
 
 declare module "next-auth" {
   interface User {
+    authVersion?: number;
     role?: string;
     storeId?: string | null;
     storeSlug?: string | null;

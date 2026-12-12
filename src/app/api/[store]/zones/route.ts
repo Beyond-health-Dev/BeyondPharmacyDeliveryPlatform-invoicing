@@ -1,6 +1,7 @@
+import {validMoney} from "@/lib/billing";
+import { requireStoreAdmin } from "@/lib/storeAccess";
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/db";
-import { auth } from "@/lib/auth";
 import { resolveStore } from "@/lib/store";
 
 export async function POST(
@@ -13,19 +14,18 @@ export async function POST(
     return NextResponse.json({ error: "Store not found" }, { status: 404 });
   }
 
-  const session = await auth();
-  if (!session?.user || session.user.role !== "PHARMACY_ADMIN") {
-    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
-  }
+  const access = await requireStoreAdmin(store);
+  if (access.error) return access.error;
+
 
   const { name, price } = await req.json();
 
   if (!name || typeof name !== "string" || !name.trim()) {
     return NextResponse.json({ error: "Name and price required" }, { status: 400 });
   }
-  if (typeof price !== "number" || !Number.isFinite(price) || price < 0) {
+  if (typeof price !== "number" || !validMoney(price) || price < 0) {
     return NextResponse.json(
-      { error: "price must be a non-negative number" },
+      { error: "Enter a non-negative price with at most two decimal places" },
       { status: 400 }
     );
   }

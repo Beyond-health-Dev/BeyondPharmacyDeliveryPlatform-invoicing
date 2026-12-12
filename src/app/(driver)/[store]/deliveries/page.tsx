@@ -1,3 +1,4 @@
+import {deliveryVersion} from "@/lib/deliveryFeed";
 import { prisma } from "@/lib/db";
 import { auth } from "@/lib/auth";
 import { resolveStore } from "@/lib/store";
@@ -19,7 +20,8 @@ export default async function DeliveriesPage({
   const session = await auth();
   if (!session?.user) return null;
 
-  const sp = await searchParams;
+  const version=await deliveryVersion(store.id,session.user.id);
+ const sp=await searchParams;
 
   // Vancouver's day, with UTC-midnight bounds like the stored scheduledDate.
   // (Server-local midnight — UTC on Vercel — rolled "today" over to tomorrow
@@ -37,7 +39,7 @@ export default async function DeliveriesPage({
   const [dateDeliveries, failedFromPreviousDays] = await Promise.all([
     prisma.order.findMany({
       where: {
-        assignedDriverId: session.user.id,
+        priorDayReview: false, OR:[{held:false},{status:{in:["PICKED_UP","IN_TRANSIT"]}}],assignedDriverId: session.user.id,
         storeId: store.id,
         scheduledDate: { gte: selectedDate, lt: nextDay },
         status: { in: ["ASSIGNED", "PICKED_UP", "IN_TRANSIT", "DELIVERED", "FAILED"] },
@@ -47,10 +49,10 @@ export default async function DeliveriesPage({
     isToday
       ? prisma.order.findMany({
           where: {
-            assignedDriverId: session.user.id,
+            priorDayReview: false, OR:[{held:false},{status:{in:["PICKED_UP","IN_TRANSIT"]}}],assignedDriverId: session.user.id,
             storeId: store.id,
             scheduledDate: { lt: today },
-            status: "FAILED",
+            status:{in:["FAILED","ASSIGNED","PICKED_UP","IN_TRANSIT"]},isInvoiced:false,
           },
           orderBy: { scheduledDate: "desc" },
         })
@@ -58,19 +60,19 @@ export default async function DeliveriesPage({
   ]);
 
   // Combine: failed from previous days first, then selected date's
-  const allDeliveries = [...failedFromPreviousDays, ...dateDeliveries];
+  const allDeliveries = [...failedFromPreviousDays, ...dateDeliveries.filter(d=>!(d.status==="FAILED"&&d.isInvoiced))];
 
   const pending = allDeliveries.filter(
     (d) => d.status !== "DELIVERED"
   );
   const completed = allDeliveries.filter((d) => d.status === "DELIVERED");
   const failed = allDeliveries.filter((d) => d.status === "FAILED");
-  const eligibleForBatchDeliver = allDeliveries.filter(
+  const eligibleForBatchDeliver = dateDeliveries.filter(
     (d) => ["ASSIGNED", "PICKED_UP", "IN_TRANSIT"].includes(d.status)
   ).length;
 
   return (
-    <DeliveriesView
+    <DeliveriesView version={version}
       storeSlug={store.slug}
       currentDateStr={currentDateStr}
       todayKey={todayKey}
@@ -86,7 +88,7 @@ export default async function DeliveriesPage({
       completedCount={completed.length}
       failedCount={failed.length}
       deliveries={allDeliveries.map((d) => ({
-          id: d.id,
+          id: d.id,revision:d.revision,held:d.held,
           patientName: d.patientName,
           deliveryAddress: d.deliveryAddress,
           deliveryCity: d.deliveryCity,

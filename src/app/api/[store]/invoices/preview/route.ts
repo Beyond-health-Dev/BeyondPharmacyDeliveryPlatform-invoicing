@@ -1,28 +1,25 @@
+import { review, cents } from "@/lib/billing";
+import { validDay } from "@/lib/vancouverDate";
+import { requireStoreAdmin } from "@/lib/storeAccess";
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/db";
-import { auth } from "@/lib/auth";
 import { resolveStore } from "@/lib/store";
 
-export async function GET(
-  req: NextRequest,
-  { params }: { params: Promise<{ store: string }> }
-) {
+export async function GET(req: NextRequest, { params }: { params: Promise<{ store: string }> }) {
   const { store: storeSlug } = await params;
   const store = await resolveStore(storeSlug);
   if (!store) {
     return NextResponse.json({ error: "Store not found" }, { status: 404 });
   }
 
-  const session = await auth();
-  if (!session?.user || session.user.role !== "PHARMACY_ADMIN") {
-    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
-  }
+  const access = await requireStoreAdmin(store);
+  if (access.error) return access.error;
 
   const start = req.nextUrl.searchParams.get("start");
   const end = req.nextUrl.searchParams.get("end");
   const driverIdParam = req.nextUrl.searchParams.get("driverId");
 
-  if (!start || !end) {
+  if (!validDay(start) || !validDay(end) || start > end) {
     return NextResponse.json({ error: "Start and end dates required" }, { status: 400 });
   }
   if (!driverIdParam) {
@@ -56,26 +53,41 @@ export async function GET(
     where: {
       storeId: store.id,
       status: { in: ["DELIVERED", "FAILED"] },
+      priorDayReview: false,
       isInvoiced: false,
+      held: false,
       scheduledDate: {
         gte: new Date(start),
         lte: new Date(end + "T23:59:59.999Z"),
       },
       ...assignedDriverFilter,
     },
-    orderBy: { scheduledDate: "asc" },
+    select: {
+      id: true,
+      revision: true,
+      status: true,
+      assignedDriverId: true,
+      priceAtCreation: true,
+      patientName: true,
+      deliveryAddress: true,
+      deliveryCity: true,
+      deliveryZoneName: true,
+      scheduledDate: true,
+    },
+    orderBy: [{ scheduledDate: "asc" }, { id: "asc" }],
   });
 
-  const total = orders.reduce((sum, o) => sum + o.priceAtCreation, 0);
+  const { digest, total } = review(store.id, driverIdParam, start, end, orders);
 
   return NextResponse.json({
     driverName,
+    digest,
     orders: orders.map((o) => ({
       id: o.id,
       patientName: o.patientName,
       address: `${o.deliveryAddress}, ${o.deliveryCity}`,
       zone: o.deliveryZoneName,
-      price: o.priceAtCreation,
+      price: cents(o.priceAtCreation) / 100,
       date: new Date(o.scheduledDate).toLocaleDateString("en-US", { timeZone: "UTC" }),
       status: o.status,
     })),

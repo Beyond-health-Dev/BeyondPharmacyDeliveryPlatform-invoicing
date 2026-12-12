@@ -77,11 +77,12 @@ export async function GET(req: NextRequest) {
         `[CRON] Starting continuation ${attempt + 1} for ${result.unprocessed} remaining profile(s)`
       );
       try {
-        await fetch(kickUrl, {
+        const continuation=await fetch(kickUrl, {
           headers: { authorization: `Bearer ${cronSecret}` },
           cache: "no-store",
           signal: AbortSignal.timeout(3000),
         });
+        if(!continuation.ok)throw Error("Continuation not accepted");
       } catch (err) {
         // TimeoutError is the expected path (we abort our side on purpose).
         if (!(err instanceof Error && err.name === "TimeoutError")) {
@@ -92,7 +93,7 @@ export async function GET(req: NextRequest) {
   }
 
   return NextResponse.json({
-    success: true,
+    success: !(result.failed || result.misconfigured || result.unprocessed),
     continuation: attempt,
     ...result,
     message: formatGenerationMessage(result),

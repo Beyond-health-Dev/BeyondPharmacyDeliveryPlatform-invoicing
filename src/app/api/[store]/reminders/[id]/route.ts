@@ -16,18 +16,21 @@ export async function PATCH(
   const body = await req.json().catch(() => null);
   const completed = body?.completed === true;
 
-  const existing = await prisma.reminder.findFirst({
+  if(typeof body?.completed!=="boolean")return NextResponse.json({error:"Choose a completion status"},{status:400});
+  return prisma.$transaction(async tx=>{
+  await tx.$queryRawUnsafe('SELECT id FROM "Reminder" WHERE id=$1 AND "storeId"=$2 FOR UPDATE',id,access.store.id);
+  const existing = await tx.reminder.findFirst({
     where: { id, storeId: access.store.id },
   });
   if (!existing) {
     return NextResponse.json({ error: "Reminder not found" }, { status: 404 });
   }
 
-  const updated = await prisma.reminder.update({
+  const updated = await tx.reminder.update({
     where: { id: existing.id },
     data: {
-      completedAt: completed ? new Date() : null,
-      completedById: completed ? access.session.user.id : null,
+      completedAt: completed ? existing.completedAt??new Date() : null,
+      completedById: completed ? existing.completedById??access.session.user.id : null,
     },
   });
 
@@ -37,7 +40,7 @@ export async function PATCH(
   // duplicates.
   let nextRemindOn: string | null = null;
   if (completed && existing.repeatIntervalWeeks && existing.repeatIntervalWeeks > 0) {
-    const alreadySpawned = await prisma.reminder.findFirst({
+    const alreadySpawned = await tx.reminder.findFirst({
       where: { sourceReminderId: existing.id },
       select: { id: true, remindOn: true },
     });
@@ -45,7 +48,7 @@ export async function PATCH(
     if (alreadySpawned) {
       nextRemindOn = alreadySpawned.remindOn.toISOString().slice(0, 10);
     } else {
-      const next = await prisma.reminder.create({
+      const next = await tx.reminder.create({
         data: {
           note: existing.note,
           patientName: existing.patientName,
@@ -63,6 +66,7 @@ export async function PATCH(
 
   const { dayStart } = getVancouverDeliveryDateInfo();
   return NextResponse.json({ ...toReminderView(updated, dayStart), nextRemindOn });
+  });
 }
 
 export async function DELETE(

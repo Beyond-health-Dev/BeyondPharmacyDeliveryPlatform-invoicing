@@ -124,7 +124,7 @@ describe("cancelling an order not yet sent to Anchor", () => {
     expect(status).toBe(200);
     expect(body.message).toContain("may have reached Anchor");
     expect(body.needsCheck).toBe(true);
-    expect(table.row(waiting.id)).toMatchObject({ status: "CANCELLED", workflowStep: "CANCEL_UNASSIGNED_STOP" });
+    expect(table.row(waiting.id)).toMatchObject({ status:"CANCELLED",workflowStep:"CANCEL_CLEANUP_FAILED",needsReview:true });
     expect(mocks.deleteStop).not.toHaveBeenCalled();
   });
 });
@@ -151,16 +151,15 @@ describe("cancelling an order in Anchor's unassigned list", () => {
     expect(table.row(failed.id).status).toBe("CANCELLED");
   });
 
-  it("marks it cancelled when Spoke says the stop is already gone", async () => {
+  it("requires reconciliation when the stop may have moved", async () => {
     const sent = table.addRow({ status: "SUBMITTED", spokeStopId: STOP });
     mocks.deleteStop.mockRejectedValue(spokeError(404));
 
     const { status, body } = await cancel(sent.id);
 
-    expect(status).toBe(200);
-    expect(body.message).toContain("already gone");
-    expect(body.needsCheck).toBeUndefined();
-    expect(table.row(sent.id).status).toBe("CANCELLED");
+    expect(status).toBe(409);
+    expect(body.needsCheck).toBe(true);
+    expect(table.row(sent.id)).toMatchObject({status:"SUBMITTED",needsReview:true});
   });
 
   it("leaves the status alone when Spoke fails", async () => {

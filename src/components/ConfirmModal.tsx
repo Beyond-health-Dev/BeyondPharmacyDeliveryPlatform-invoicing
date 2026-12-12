@@ -12,7 +12,8 @@ import {
 interface ConfirmModalProps {
   open: boolean;
   title: string;
-  message: string;
+  message: React.ReactNode;
+  disabled?:boolean;
   confirmLabel?: string;
   cancelLabel?: string;
   // "danger" draws the confirm button as a destructive action.
@@ -25,7 +26,7 @@ interface ConfirmModalProps {
 export default function ConfirmModal({
   open,
   title,
-  message,
+  message,disabled=false,
   confirmLabel = "Confirm",
   cancelLabel = "Cancel",
   tone = "default",
@@ -50,7 +51,7 @@ export default function ConfirmModal({
       <div className="flex min-h-0 flex-col px-6 pb-6 pt-3 sm:pt-6">
         <div className="min-h-0 overflow-y-auto">
           <h3 id={titleId} className={sectionTitle}>{title}</h3>
-          <p id={messageId} className="mt-2 text-sm font-medium text-ink">{message}</p>
+          <div id={messageId} className="mt-2 text-sm font-medium text-ink">{message}</div>
         </div>
         <div className="mt-6 flex shrink-0 flex-wrap gap-3 justify-end">
           <button
@@ -63,7 +64,7 @@ export default function ConfirmModal({
           </button>
           <button
             onClick={onConfirm}
-            disabled={loading}
+            disabled={loading||disabled}
             className={tone === "danger" ? dangerButton : primaryButton}
           >
             {loading ? "Processing..." : confirmLabel}
