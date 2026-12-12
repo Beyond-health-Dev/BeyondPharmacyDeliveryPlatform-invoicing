@@ -5,7 +5,25 @@ const url = new URL(process.env.DATABASE_URL);
 assert.equal(url.hostname, "127.0.0.1");
 assert.equal(url.username, "delivery_test");
 assert.equal(process.env.DIRECT_URL, process.env.DATABASE_URL);
-const db = (global.prisma = new PrismaClient());
+let failCleanup = 0;
+let failNotification = false;
+const db = (global.prisma = new PrismaClient().$extends({
+  query: {
+    notification: {
+      async deleteMany({ args, query }) {
+        if (failCleanup && !--failCleanup) throw new Error("Simulated cleanup interruption");
+        return query(args);
+      },
+      async create({ args, query }) {
+        if (failNotification) {
+          failNotification = false;
+          throw Error("Simulated notice interruption");
+        }
+        return query(args);
+      },
+    },
+  },
+}));
 const { NextRequest } = require("next/server");
 const authPath = require.resolve("../src/lib/auth.ts");
 let user;
@@ -535,6 +553,87 @@ async function main() {
     false,
   );
   assert.equal((await db.order.findUniqueOrThrow({ where: { id: previous.id } })).isInvoiced, true);
+  const profileInput = {
+    patientId: savedPatient.id,
+    patientName: savedPatient.name,
+    deliveryZoneId: "zS",
+    deliveryAddressId: firstSaved.id,
+    deliveryAddress: firstSaved.address,
+    deliveryCity: firstSaved.city,
+    deliveryPostalCode: firstSaved.postalCode,
+    assignedDriverId: "dS",
+    activeDays: [(dayOfWeek + 1) % 7],
+    reviewedPrice: 12,
+  };
+  const recurringSubmit = (body) => req("recurring", "POST", { ...profileInput, ...body });
+  assert.equal((await recurringSubmit({ deliveryAddress: "Stale destination" })).code, 409, "H28 recurring");
+  assert.equal((await recurringSubmit({ reviewedPrice: 10 })).code, 409, "H28 recurring price");
+  assert.deepEqual(
+    (await Promise.all([recurringSubmit({}), recurringSubmit({})])).map((r) => r.code).sort(),
+    [201, 409],
+    "H02 simultaneous future profiles",
+  );
+  // Exercise rollback after an accepted webhook, then process the stored event.
+  const failingKey = crypto.randomUUID();
+  const failing = await db.externalDispatch.create({
+    data: {
+      ...copy,
+      deliveryAddress: failingKey,
+      idempotencyKey: failingKey,
+      status: "SUBMITTED",
+      spokeStopId: "unassignedStops/" + failingKey,
+      lastEventAt: null,
+    },
+  });
+  const failure = {
+    id: "plans/iso/stops/" + failingKey,
+    orderInfo: { sellerOrderId: failingKey },
+    deliveryInfo: { succeeded: false },
+  };
+  failNotification = true;
+  const deferred = await signed("stop.attempted_delivery", failure, new Date().toISOString());
+  assert.equal((await deferred.json()).queued, true, "H32");
+  assert.equal(
+    (await db.externalDispatch.findUniqueOrThrow({ where: { id: failing.id } })).status,
+    "SUBMITTED",
+  );
+  const stored = await db.spokeInbox.findFirstOrThrow({
+    where: {
+      state: "PENDING",
+      payload: { path: ["data", "orderInfo", "sellerOrderId"], equals: failingKey },
+    },
+  });
+  await require("../src/lib/spokeInbox.ts").processInbox(stored.fingerprint, stored.payload);
+  assert.equal(
+    (await db.externalDispatch.findUniqueOrThrow({ where: { id: failing.id } })).status,
+    "DELIVERY_FAILED",
+  );
+  assert.equal(
+    (await db.spokeInbox.findUniqueOrThrow({ where: { fingerprint: stored.fingerprint } })).state,
+    "DONE",
+  );
+  // Fail on page two. The durable job must report exactly one committed page.
+  await db.notification.createMany({
+    data: Array.from({ length: 501 }, () => ({
+      storeId: "S",
+      createdAt: new Date(0),
+      message: rid,
+      isRead: true,
+      type: "ORDER_PICKED_UP",
+    })),
+  });
+  failCleanup = 2;
+  const partial = await clock.purgeOldInvoicedOrders();
+  assert.equal(partial.success, false, "M26 incomplete job");
+  assert.equal(partial.progress.notices.committed, 500);
+  assert.equal(partial.progress.notices.failed, 1);
+  assert.equal((await db.cleanupRun.findUniqueOrThrow({ where: { id: partial.runId } })).state, "PARTIAL");
+  assert.equal((await clock.purgeOldInvoicedOrders()).success, true);
+  assert.equal(await db.notification.count({ where: { message: rid } }), 0);
+  assert.ok(
+    await db.externalDispatch.findUnique({ where: { id: failing.id } }),
+    "C08 failed attempt retained",
+  );
   // CHECKS
   console.log("PostgreSQL route checks passed");
 }

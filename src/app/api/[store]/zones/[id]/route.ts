@@ -23,7 +23,14 @@ export async function PATCH(
     return NextResponse.json({ error: "Zone not found" }, { status: 404 });
   }
 
-  const body = await req.json();
+  const body = await req.json().catch(() => null);
+  if (
+    !body ||
+    typeof body !== "object" ||
+    Array.isArray(body) ||
+    (body.defaultDriverId != null && typeof body.defaultDriverId !== "string")
+  )
+    return NextResponse.json({ error: "Invalid zone details" }, { status: 400 });
 
   const updateData: Record<string, unknown> = {};
   if (body.price !== undefined) {

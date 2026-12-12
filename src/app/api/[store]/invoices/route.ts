@@ -76,7 +76,19 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ sto
           },
           assignedDriverId: persistedDriverId,
         },
-        orderBy: { scheduledDate: "asc" },
+        select: {
+          id: true,
+          revision: true,
+          status: true,
+          assignedDriverId: true,
+          priceAtCreation: true,
+          patientName: true,
+          deliveryAddress: true,
+          deliveryCity: true,
+          deliveryZoneName: true,
+          scheduledDate: true,
+        },
+        orderBy: [{ scheduledDate: "asc" }, { id: "asc" }],
       });
 
       const reviewed = review(store.id, driverId, periodStart, periodEnd, orders);

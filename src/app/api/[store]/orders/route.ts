@@ -140,13 +140,31 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ sto
         { status: 409 },
       );
     if (savedExternal.requestHash !== requestHash) return conflict();
+    if (
+      savedExternal.needsReview ||
+      savedExternal.sendToken ||
+      ["PENDING", "DISPATCH_FAILED", "STOP_CREATED"].includes(savedExternal.status)
+    )
+      return NextResponse.json(
+        {
+          error:
+            "This order was saved. Check its status in Orders before retrying or entering a replacement.",
+          external: true,
+          reconcile: true,
+        },
+        { status: 409 },
+      );
     return NextResponse.json(buildExternalDispatchResponse(savedExternal));
   }
   const existing = await prisma.order.findUnique({
     where: { idempotencyKey: data.idempotencyKey },
   });
   if (existing) {
-    if (existing.storeId !== store.id || existing.requestHash !== requestHash) {
+    if (
+      existing.storeId !== store.id ||
+      existing.status === "CANCELLED" ||
+      existing.requestHash !== requestHash
+    ) {
       return NextResponse.json({ error: "Idempotency key conflict" }, { status: 409 });
     }
     return NextResponse.json(existing, { status: 200 });

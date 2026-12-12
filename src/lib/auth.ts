@@ -19,7 +19,12 @@ export const { handlers, signIn, signOut, auth } = NextAuth({
           include: { store: true },
         });
 
-        if (!user || !user.isActive) return null;
+        if (
+          !user?.isActive ||
+          (user.storeId && !user.store?.isActive) ||
+          (user.role === "DRIVER" && !user.storeId)
+        )
+          return null;
 
         const passwordMatch = await bcrypt.compare(credentials.password as string, user.passwordHash);
 

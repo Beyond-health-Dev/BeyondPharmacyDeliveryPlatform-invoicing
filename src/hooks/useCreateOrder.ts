@@ -112,7 +112,7 @@ export function useCreateOrder(storeSlug: string, { todayKey }: { todayKey: stri
         // On validation failure the old key wasn't consumed by a row, but
         // semantically the user is submitting a new intent after editing.
         // Regenerate so a corrected retry is a fresh request.
-        if (res.status >= 400 && res.status < 500) {
+        if (!body.reconcile && res.status >= 400 && res.status < 500) {
           idempotencyKey.current = crypto.randomUUID();
         }
       } catch {

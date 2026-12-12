@@ -22,6 +22,8 @@ export function dispatchProblem(
   const today = vancouverTodayKey(now);
   const day = d.scheduledDate.toISOString().slice(0, 10);
   if (d.holdState) return "Confirm withdrawal or physical return";
+  if (d.workflowStep === "ROUTING_REVIEW")
+    return "Check Anchor provider configuration before replacing this order";
   if (
     d.needsReview ||
     d.workflowStep === "CANCELLED_BUT_ACTIVE" ||
@@ -101,13 +103,21 @@ export async function checkStop(d: ExternalDispatch, now = new Date()) {
     return !!(
       await prisma.externalDispatch.updateMany({
         where,
-        data: { status: "SUBMITTED", submittedAt: now, leaseUntil: null, sendToken: null },
+        data: {
+          status: "SUBMITTED",
+          submittedAt: now,
+          leaseUntil: null,
+          sendToken: null,
+          workflowStep: "RECONCILED",
+          needsReview: false,
+        },
       })
     ).count;
   }
   const evidence = await readStopEvidence(d.spokeStopId, d.idempotencyKey, d.patientId);
   if (!evidence?.id) return false;
   const missing = ["PENDING", "DISPATCH_FAILED", "SCHEDULED"].includes(d.status);
+  if (!missing && d.spokeStopId === evidence.id && !getSpokeTrackingUrl(evidence.trackingLink)) return false;
   return !!(
     await prisma.externalDispatch.updateMany({
       where,

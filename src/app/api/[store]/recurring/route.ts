@@ -61,7 +61,9 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ sto
   if (access.error) return access.error;
   const { store, session } = access;
 
-  const body = await req.json();
+  const body = await req.json().catch(() => null);
+  if (!body || typeof body !== "object" || Array.isArray(body) || typeof body.deliveryZoneId !== "string")
+    return NextResponse.json({ error: "Invalid recurring order" }, { status: 400 });
   const assignedDriverId = normalizeOptionalId(body.assignedDriverId);
   const recurrenceIntervalWeeks = normalizeIntervalWeeks(body.recurrenceIntervalWeeks);
   const requestedPatientId = cleanOptionalText(body.patientId);
@@ -119,6 +121,8 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ sto
     return NextResponse.json({ error: "Invalid delivery zone" }, { status: 400 });
   }
 
+  if (body.reviewedPrice !== undefined && body.reviewedPrice !== zone.price)
+    return NextResponse.json({ error: "The price changed. Refresh and review the zone." }, { status: 409 });
   let assignedDriver: { provider?: string | null; id: string; name: string; email: string } | null = null;
   if (assignedDriverId) {
     const driver = await prisma.user.findFirst({
@@ -163,30 +167,19 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ sto
       return NextResponse.json({ error: "Invalid saved address" }, { status: 400 });
     }
 
+    if (
+      address.address !== deliveryAddress ||
+      address.city !== deliveryCity ||
+      address.postalCode !== deliveryPostalCode
+    )
+      return NextResponse.json(
+        { error: "The saved address changed. Select the destination again before saving." },
+        { status: 409 },
+      );
     deliveryAddressId = address.id;
     deliveryAddress = address.address;
     deliveryCity = address.city;
     deliveryPostalCode = address.postalCode;
-  }
-
-  const duplicate = await findRecurringDuplicate(prisma, {
-    storeId: store.id,
-    patientId,
-    patientName,
-    patientPhone,
-    deliveryAddress,
-    deliveryCity,
-    deliveryPostalCode,
-    activeDays,
-    recurrenceIntervalWeeks,
-    recurrenceAnchorDate,
-  });
-
-  if (duplicate) {
-    return NextResponse.json(
-      { error: formatRecurringDuplicateMessage({ patientName }, duplicate) },
-      { status: 409 },
-    );
   }
 
   const dueToday =
@@ -201,96 +194,155 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ sto
   )
     return NextResponse.json({ error: "Verify Anchor routing before saving this profile." }, { status: 409 });
 
-  const { recurringOrder, finalPatientId, finalAddressId } = await prisma.$transaction(async (tx) => {
-    let finalPatientId = patientId;
-    let finalAddressId = deliveryAddressId;
-
-    if (saveAddressToPatient && !finalPatientId) {
-      const created = await createPatientWithDefaultAddress(tx, {
-        name: patientName,
-        phone: patientPhone,
-        address: deliveryAddress,
-        city: deliveryCity,
-        postalCode: deliveryPostalCode,
-        storeId: store.id,
-      });
-      finalPatientId = created.patient.id;
-      finalAddressId = created.address.id;
-    } else if (saveAddressToPatient && finalPatientId && !finalAddressId) {
-      const savedAddress = await createOrReuseSavedAddress(
-        tx,
-        finalPatientId,
-        {
-          label: "Saved",
-          address: deliveryAddress,
-          city: deliveryCity,
-          postalCode: deliveryPostalCode,
-        },
-        { label: "Saved" },
+  const result = await prisma
+    .$transaction(async (tx) => {
+      // Two simultaneous future profiles do not necessarily create an order
+      // today. Serialize this check independently of the occurrence trigger.
+      await tx.$queryRawUnsafe("SELECT 1 FROM pg_advisory_xact_lock(hashtextextended($1,3))", store.id);
+      const [currentZone] = await tx.$queryRawUnsafe<{ id: string }[]>(
+        'SELECT id FROM "DeliveryZone" WHERE id=$1 AND "storeId"=$2 AND "isActive" AND price=$3 AND "defaultDriverId" IS NOT DISTINCT FROM $4 FOR SHARE',
+        zone.id,
+        store.id,
+        zone.price,
+        zone.defaultDriverId,
       );
-      finalAddressId = savedAddress.id;
-    }
-
-    const createdRecurringOrder = await tx.recurringOrder.create({
-      data: {
-        patientId: finalPatientId,
+      if (!currentZone)
+        return NextResponse.json(
+          { error: "Zone or driver changed. Please review before saving." },
+          { status: 409 },
+        );
+      if (deliveryAddressId) {
+        const [current] = await tx.$queryRawUnsafe<{ id: string }[]>(
+          'SELECT id FROM "Address" WHERE id=$1 AND "patientId"=$2 AND address=$3 AND city=$4 AND "postalCode"=$5 FOR SHARE',
+          deliveryAddressId,
+          patientId,
+          deliveryAddress,
+          deliveryCity,
+          deliveryPostalCode,
+        );
+        if (!current) return NextResponse.json({ error: "Review the saved address again." }, { status: 409 });
+      }
+      const duplicate = await findRecurringDuplicate(tx, {
+        storeId: store.id,
+        patientId,
         patientName,
         patientPhone,
         deliveryAddress,
         deliveryCity,
         deliveryPostalCode,
-        deliveryZoneId: zone.id,
-        instructions: body.instructions || null,
-        assignedDriverId,
-        activeDays: JSON.stringify(activeDays),
+        activeDays,
         recurrenceIntervalWeeks,
         recurrenceAnchorDate,
-        createdById: session.user.id,
-        storeId: store.id,
-      },
-      include: { deliveryZone: true },
-    });
+      });
 
-    // If today is an active day, immediately create today's internal Order unless
-    // the recurring profile explicitly selected the Spoke/Anchor provider.
-    if (dueToday && !routeTodayToSpoke) {
-      const defaultDriverId = isValidStoreDriver(zone.defaultDriver, store.id) ? zone.defaultDriver.id : null;
-      const driverId = assignedDriverId || defaultDriverId;
-      const status = driverId ? "ASSIGNED" : "PENDING";
-      try {
-        await tx.order.create({
-          data: {
-            patientId: finalPatientId,
-            patientName,
-            patientPhone,
-            deliveryAddress,
-            deliveryCity,
-            deliveryPostalCode,
-            deliveryAddressId: finalAddressId,
-            deliveryZoneId: zone.id,
-            deliveryZoneName: createdRecurringOrder.deliveryZone.name,
-            priceAtCreation: createdRecurringOrder.deliveryZone.price,
-            instructions: body.instructions || null,
-            status,
-            assignedDriverId: driverId,
-            scheduledDate: deliveryDate.dayStart,
-            recurringOrderId: createdRecurringOrder.id,
-            createdById: session.user.id,
-            storeId: store.id,
-          },
+      if (duplicate) {
+        return NextResponse.json(
+          { error: formatRecurringDuplicateMessage({ patientName }, duplicate) },
+          { status: 409 },
+        );
+      }
+
+      let finalPatientId = patientId;
+      let finalAddressId = deliveryAddressId;
+
+      if (saveAddressToPatient && !finalPatientId) {
+        const created = await createPatientWithDefaultAddress(tx, {
+          name: patientName,
+          phone: patientPhone,
+          address: deliveryAddress,
+          city: deliveryCity,
+          postalCode: deliveryPostalCode,
+          storeId: store.id,
         });
-      } catch (err) {
-        // Dedup: the unique (recurringOrderId, scheduledDate) constraint means
-        // the cron already created today's order. Any OTHER database failure is
-        // real and must fail the transaction — not be mislabelled a duplicate.
-        if (!(err instanceof Prisma.PrismaClientKnownRequestError && err.code === "P2002")) {
-          throw err;
+        finalPatientId = created.patient.id;
+        finalAddressId = created.address.id;
+      } else if (saveAddressToPatient && finalPatientId && !finalAddressId) {
+        const savedAddress = await createOrReuseSavedAddress(
+          tx,
+          finalPatientId,
+          {
+            label: "Saved",
+            address: deliveryAddress,
+            city: deliveryCity,
+            postalCode: deliveryPostalCode,
+          },
+          { label: "Saved" },
+        );
+        finalAddressId = savedAddress.id;
+      }
+
+      const createdRecurringOrder = await tx.recurringOrder.create({
+        data: {
+          patientId: finalPatientId,
+          patientName,
+          patientPhone,
+          deliveryAddress,
+          deliveryCity,
+          deliveryPostalCode,
+          deliveryZoneId: zone.id,
+          instructions: body.instructions || null,
+          assignedDriverId,
+          activeDays: JSON.stringify(activeDays),
+          recurrenceIntervalWeeks,
+          recurrenceAnchorDate,
+          createdById: session.user.id,
+          storeId: store.id,
+        },
+        include: { deliveryZone: true },
+      });
+
+      // If today is an active day, immediately create today's internal Order unless
+      // the recurring profile explicitly selected the Spoke/Anchor provider.
+      if (dueToday && !routeTodayToSpoke) {
+        const defaultDriverId = isValidStoreDriver(zone.defaultDriver, store.id)
+          ? zone.defaultDriver.id
+          : null;
+        const driverId = assignedDriverId || defaultDriverId;
+        const status = driverId ? "ASSIGNED" : "PENDING";
+        try {
+          await tx.order.create({
+            data: {
+              patientId: finalPatientId,
+              patientName,
+              patientPhone,
+              deliveryAddress,
+              deliveryCity,
+              deliveryPostalCode,
+              deliveryAddressId: finalAddressId,
+              deliveryZoneId: zone.id,
+              deliveryZoneName: createdRecurringOrder.deliveryZone.name,
+              priceAtCreation: createdRecurringOrder.deliveryZone.price,
+              instructions: body.instructions || null,
+              status,
+              assignedDriverId: driverId,
+              scheduledDate: deliveryDate.dayStart,
+              recurringOrderId: createdRecurringOrder.id,
+              createdById: session.user.id,
+              storeId: store.id,
+            },
+          });
+        } catch (err) {
+          // Dedup: the unique (recurringOrderId, scheduledDate) constraint means
+          // the cron already created today's order. Any OTHER database failure is
+          // real and must fail the transaction — not be mislabelled a duplicate.
+          if (!(err instanceof Prisma.PrismaClientKnownRequestError && err.code === "P2002")) {
+            throw err;
+          }
         }
       }
-    }
 
-    return { recurringOrder: createdRecurringOrder, finalPatientId, finalAddressId };
-  });
+      return { recurringOrder: createdRecurringOrder, finalPatientId, finalAddressId };
+    })
+    .catch((error) => {
+      if (/DRIVER_CHANGED|REVIEW_CHANGED|PROFILE_CHANGED|DUPLICATE_|P2002/.test(String(error)))
+        return NextResponse.json(
+          { error: "Delivery changed or already exists. Review Orders and Recurring before saving again." },
+          { status: 409 },
+        );
+      throw error;
+    });
+  if (result instanceof NextResponse) return result;
+  const { recurringOrder, finalPatientId, finalAddressId } = result;
 
   if (dueToday && routeTodayToSpoke) {
     try {

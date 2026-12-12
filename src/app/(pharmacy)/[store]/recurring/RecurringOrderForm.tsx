@@ -154,6 +154,7 @@ export default function RecurringOrderForm({
           deliveryAddressId: address.addressId,
           saveAddressToPatient: saveAddress,
           deliveryZoneId: selectedZoneId,
+          reviewedPrice: zones.find((zone) => zone.id === selectedZoneId)?.price,
           assignedDriverId: selectedDriverId || null,
           instructions: formData.get("instructions"),
           activeDays: selectedDays,

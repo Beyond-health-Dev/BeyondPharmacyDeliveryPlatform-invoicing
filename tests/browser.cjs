@@ -165,7 +165,65 @@ async function main() {
     await a.waitForFunction(() =>
       Array.from(document.querySelectorAll("input")).some((i) => i.value === "demo_two Example St"),
     );
+    await a.getByLabel("Assign Driver").selectOption("dS");
+    await a.getByLabel("Delivery Zone").selectOption("zS");
+    await a.locator('input[type="date"]').first().fill(today);
+    await a.getByLabel("Assign Driver").selectOption("dS");
+    const created = a.waitForResponse(
+      (r) => r.url().endsWith("/api/surrey/orders") && r.request().method() === "POST",
+    );
+    await a.getByRole("button", { name: "Create Order", exact: true }).click();
+    const response = await created;
+    assert.equal(response.status(), 201, "Create order from reviewed saved address");
+    const newOrder = await response.json();
+    assert.equal(newOrder.deliveryAddress, "demo_two Example St");
+    await a.waitForURL("**/surrey/orders");
+    const driverPage = await login("ds", 360);
+    await go(driverPage, "/surrey/deliveries");
+    await driverPage.getByLabel("Search deliveries").fill("Second Demo");
+    await driverPage.getByRole("button", { name: /Batch Deliver \(1\)/ }).click();
+    const complete = driverPage.getByRole("button", { name: "Complete listed deliveries" });
+    assert.ok(await complete.isDisabled());
+    await driverPage.getByRole("checkbox", { name: /I confirm I picked up/ }).check();
+    await complete.click();
+    await driverPage
+      .getByText(/1 order.*marked as delivered/)
+      .first()
+      .waitFor();
+    assert.equal((await db.order.findUniqueOrThrow({ where: { id: "mobile1" } })).status, "ASSIGNED");
+    await driverPage.context().close();
+    await go(a, "/surrey/invoices");
+    await a.locator("select").first().selectOption("dS");
+    await a.getByLabel("Period Start").fill(today);
+    await a.getByLabel("Period End").fill(today);
+    await a.getByRole("button", { name: "Preview", exact: true }).click();
+    const generate = a.getByRole("button", { name: "Generate Invoice", exact: true });
+    await generate.waitFor();
+    await a.locator("select").first().selectOption("secondS");
+    assert.equal(await generate.count(), 0, "driver change invalidates preview");
+    await a.locator("select").first().selectOption("dS");
+    await a.getByRole("button", { name: "Preview", exact: true }).click();
+    const issued = a.waitForResponse(
+      (r) => r.url().endsWith("/api/surrey/invoices") && r.request().method() === "POST",
+    );
+    await generate.click();
+    const invoice = await issued;
+    assert.equal(invoice.status(), 201);
+    const posted = await invoice.json();
+    assert.equal(posted.status, "FINALIZED");
+    assert.equal(
+      await db.invoiceLineItem.count({ where: { orderId: newOrder.id, invoiceId: posted.id } }),
+      1,
+    );
+    console.log("Reviewed order, batch confirmation, preview reset and final invoice passed");
     for (const path of ["recurring", "invoices", "pricing", "users"]) await go(a, "/surrey/" + path);
+    await db.user.update({ where: { id: "adminS" }, data: { isActive: false } });
+    try {
+      const blocked = await a.request.get(base + "/api/surrey/notifications", { maxRedirects: 0 });
+      assert.ok([301, 302, 303, 307, 308, 401, 403].includes(blocked.status()), "H22 disabled session");
+    } finally {
+      await db.user.update({ where: { id: "adminS" }, data: { isActive: true } });
+    }
     assert.deepEqual(errors, []);
     console.log("Browser regression checks passed");
   } finally {

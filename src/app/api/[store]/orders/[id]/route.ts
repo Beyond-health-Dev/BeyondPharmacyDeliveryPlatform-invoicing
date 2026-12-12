@@ -1,3 +1,6 @@
+import { lockProfile } from "@/lib/holdWorkflow";
+import { isVacationHoldActive, hasRecurringSkipForDate } from "@/lib/recurringHolds";
+import { vancouverWeekRange } from "@/lib/vancouverDate";
 import { Prisma } from "@prisma/client";
 import { z } from "zod";
 import { createHash } from "node:crypto";
@@ -37,6 +40,7 @@ export async function PATCH(
       notes: z.string().trim().max(1000).optional(),
       failedReason: z.string().trim().max(500).optional(),
       restart: z.boolean().optional(),
+      reviewPrice: z.number().optional(),
     })
     .safeParse(await req.json().catch(() => null));
   if (!parsed.success) return stale();
@@ -93,6 +97,24 @@ export async function PATCH(
       }
       let resultId = id;
       if (body.restart) {
+        const zone = await tx.deliveryZone.findFirst({
+          where: { id: order.deliveryZoneId, storeId: store.id, isActive: true },
+          select: { name: true, price: true },
+        });
+        if (!zone) return null;
+        if ((body.reviewPrice ?? order.priceAtCreation) !== zone.price) return { reviewPrice: zone.price };
+        if (order.recurringOrderId) {
+          const profile = await lockProfile(tx, order.recurringOrderId, store.id);
+          if (
+            !profile?.isActive ||
+            isVacationHoldActive(profile, today) ||
+            hasRecurringSkipForDate(profile.skips, {
+              dayStart: today,
+              weekStart: vancouverWeekRange().weekStart,
+            })
+          )
+            return null;
+        }
         const {
           patientId,
           patientName,
@@ -102,8 +124,6 @@ export async function PATCH(
           deliveryPostalCode,
           deliveryAddressId,
           deliveryZoneId,
-          deliveryZoneName,
-          priceAtCreation,
           instructions,
         } = order;
         const replacement = await tx.order.create({
@@ -116,8 +136,8 @@ export async function PATCH(
             deliveryPostalCode,
             deliveryAddressId,
             deliveryZoneId,
-            deliveryZoneName,
-            priceAtCreation,
+            deliveryZoneName: zone.name,
+            priceAtCreation: zone.price,
             instructions,
             storeId: store.id,
             createdById: session.user.id,
@@ -188,6 +208,8 @@ export async function PATCH(
         await tx.notification.create({ data: { ...notice, type: "DELIVERY_REATTEMPT" } });
       return { id: resultId, status };
     });
+    if (outcome && typeof outcome === "object" && "reviewPrice" in outcome)
+      return NextResponse.json({ ...outcome, error: "Confirm the current price." }, { status: 409 });
     if (outcome === "invalid")
       return NextResponse.json(
         { error: "Select an active in-house driver. Use New Order for Anchor." },

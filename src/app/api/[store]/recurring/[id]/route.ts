@@ -144,10 +144,10 @@ export async function PATCH(
           isActive: true,
           storeId: store.id,
         },
-        select: { id: true },
+        select: { id: true, provider: true },
       });
 
-      if (!driver) {
+      if (!driver || (driver.provider === "SPOKE" && !isSelectedSpokeProvider(driver.id))) {
         return NextResponse.json({ error: "Invalid driver" }, { status: 400 });
       }
     }
@@ -176,6 +176,7 @@ export async function PATCH(
     return NextResponse.json({ error: "No valid fields to update" }, { status: 400 });
   }
 
+  let duplicateInput: Parameters<typeof findRecurringDuplicate>[1] | undefined;
   const nextIsActive = typeof body.isActive === "boolean" ? body.isActive : existing.isActive;
   const shouldCheckDuplicate =
     nextIsActive &&
@@ -189,37 +190,30 @@ export async function PATCH(
       return NextResponse.json({ error: "Existing activeDays are invalid" }, { status: 400 });
     }
 
-    const duplicate = await findRecurringDuplicate(
-      prisma,
-      {
-        storeId: store.id,
-        patientId: existing.patientId,
-        patientName: existing.patientName,
-        patientPhone: existing.patientPhone,
-        deliveryAddress: existing.deliveryAddress,
-        deliveryCity: existing.deliveryCity,
-        deliveryPostalCode: existing.deliveryPostalCode,
-        activeDays: nextActiveDays,
-        recurrenceIntervalWeeks: Number(
-          updateData.recurrenceIntervalWeeks ?? existing.recurrenceIntervalWeeks,
-        ),
-        recurrenceAnchorDate: (updateData.recurrenceAnchorDate as Date) ?? existing.recurrenceAnchorDate,
-      },
-      { excludeId: id },
-    );
-
-    if (duplicate) {
-      return NextResponse.json(
-        {
-          error: formatRecurringDuplicateMessage({ patientName: existing.patientName }, duplicate),
-        },
-        { status: 409 },
-      );
-    }
+    duplicateInput = {
+      storeId: store.id,
+      patientId: existing.patientId,
+      patientName: existing.patientName,
+      patientPhone: existing.patientPhone,
+      deliveryAddress: existing.deliveryAddress,
+      deliveryCity: existing.deliveryCity,
+      deliveryPostalCode: existing.deliveryPostalCode,
+      activeDays: nextActiveDays,
+      recurrenceIntervalWeeks: Number(updateData.recurrenceIntervalWeeks ?? existing.recurrenceIntervalWeeks),
+      recurrenceAnchorDate: (updateData.recurrenceAnchorDate as Date) ?? existing.recurrenceAnchorDate,
+    };
   }
 
   try {
     const change = await prisma.$transaction(async (tx) => {
+      if (duplicateInput) {
+        await tx.$queryRawUnsafe("SELECT 1 FROM pg_advisory_xact_lock(hashtextextended($1,3))", store.id);
+        const duplicate = await findRecurringDuplicate(tx, duplicateInput, { excludeId: id });
+        if (duplicate)
+          throw new PendingCustody(
+            formatRecurringDuplicateMessage({ patientName: existing.patientName }, duplicate),
+          );
+      }
       const locked = await lockProfile(tx, id, store.id);
       if (!locked || +locked.updatedAt !== +existing.updatedAt) return null;
       const updated = await tx.recurringOrder.update({

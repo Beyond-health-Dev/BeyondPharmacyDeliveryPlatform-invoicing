@@ -296,9 +296,15 @@ export async function generateRecurringOrders(
   }
 
   // Only release the intended service day. The reconciler monitors missed work.
+  const releaseFailures: string[] = [];
   const releasedDispatches = opts.profileId
     ? 0
-    : await releaseDueSpokeDispatches(deliveryDate, opts.storeId, startedAt + Math.floor(timeBudgetMs / 3));
+    : await releaseDueSpokeDispatches(
+        deliveryDate,
+        opts.storeId,
+        startedAt + Math.floor(timeBudgetMs / 3),
+        releaseFailures,
+      );
   if (releasedDispatches > 0) {
     console.log(`[CRON] Released ${releasedDispatches} scheduled Spoke dispatch(es)`);
   }
@@ -761,7 +767,7 @@ export async function generateRecurringOrders(
     total: activeRecurringOrders.length,
     due,
     created,
-    failed,
+    failed: failed + releaseFailures.length,
     held,
     duplicate,
     misconfigured: [...misconfiguredByStore.values()].reduce((sum, n) => sum + n, 0),
@@ -772,8 +778,8 @@ export async function generateRecurringOrders(
   await prisma.generationRun.update({
     where: { id: run.id },
     data: {
-      status: failed || unprocessed || result.misconfigured ? "PARTIAL" : "DONE",
-      result: { ...result, failedProfiles },
+      status: result.failed || unprocessed || result.misconfigured ? "PARTIAL" : "DONE",
+      result: { ...result, failedProfiles, releaseFailures },
     },
   });
   return result;
@@ -786,6 +792,7 @@ export async function releaseDueSpokeDispatches(
   deliveryDate: Pick<DeliveryDateInfo, "nextDayStart">,
   storeId?: string,
   deadline = Date.now() + 40000,
+  releaseFailures: string[] = [],
 ) {
   const first = new Date(+deliveryDate.nextDayStart - 86400000);
   const dueDispatches = await prisma.externalDispatch.findMany({
@@ -810,6 +817,7 @@ export async function releaseDueSpokeDispatches(
   for (const dispatch of dueDispatches) {
     if (Date.now() + 9000 > deadline) break;
     if (!isSelectedSpokeProvider(dispatch.selectedProviderUserId)) {
+      releaseFailures.push(dispatch.id);
       await prisma.externalDispatch.updateMany({
         where: { id: dispatch.id, revision: dispatch.revision },
         data: { needsReview: true, workflowStep: "ROUTING_REVIEW", nextCheckAt: null },
@@ -875,6 +883,7 @@ export async function releaseDueSpokeDispatches(
         console.log(`[CRON] Released scheduled Spoke dispatch for ${dispatch.id}`);
       }
     } catch (err) {
+      releaseFailures.push(dispatch.id);
       console.warn(
         `[CRON] Failed to release scheduled Spoke dispatch for ${dispatch.id}:`,
         err instanceof Error ? err.name : "OperationError",
