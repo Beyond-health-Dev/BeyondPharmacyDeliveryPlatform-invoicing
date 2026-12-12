@@ -96,7 +96,7 @@ export async function GET(
         where: {
           scheduledDate: { gte: start, lt: end },
         },
-        select: { id: true, scheduledDate: true, status: true },
+        select: { id:true,scheduledDate:true,status:true,assignedDriverId:true,assignedDriver:{select:{name:true}}},
       },
     },
     orderBy: [{ createdAt: "asc" }, { id: "asc" }],
@@ -104,6 +104,8 @@ export async function GET(
 
   // Every scheduled delivery in the range, oldest profile first, as the order
   // generator walks them.
+  const external=await prisma.externalDispatch.findMany({where:{storeId:store.id,profileId:{not:null},scheduledDate:{gte:start,lt:end}},select:{id:true,profileId:true,scheduledDate:true,status:true,holdState:true,selectedProviderUserId:true,selectedProviderUser:{select:{name:true}}}});
+  const byDay=new Map(external.map(d=>[d.profileId+":"+dateKey(d.scheduledDate),d]));
   const candidates: Array<{
     recurring: (typeof recurringOrders)[number];
     day: Date;
@@ -170,6 +172,7 @@ export async function GET(
     .map(({ recurring, day, weekStart, instanceDate }) => {
       const holdDetails = holdsForCalendarDate(recurring.skips, recurring, day, weekStart);
       const hold = holdDetails[0];
+      const dispatch=byDay.get(recurring.id+":"+instanceDate);
       const order = recurring.orders.find((candidate) =>
         sameUtcDay(candidate.scheduledDate, day)
       );
@@ -183,16 +186,17 @@ export async function GET(
         deliveryCity: recurring.deliveryCity,
         zoneName: recurring.deliveryZone.name,
         zonePrice: recurring.deliveryZone.price,
-        assignedDriverName: recurring.assignedDriver?.name ?? null,
-        assignedDriverId: recurring.assignedDriverId,
+        plannedDriverName:recurring.assignedDriver?.name??null,
+        assignedDriverName:dispatch?dispatch.selectedProviderUser?.name??"Anchor":order?order.assignedDriver?.name??null:recurring.assignedDriver?.name??null,
+        assignedDriverId:dispatch?dispatch.selectedProviderUserId:order?order.assignedDriverId:recurring.assignedDriverId,
         recurrenceIntervalWeeks: recurring.recurrenceIntervalWeeks,
         isHeld: !!hold,
         holdType: hold?.type ?? null,
         skipDate: hold?.type === "WEEK" ? dateKey(weekStart) : hold?.type === "INSTANCE" ? instanceDate : null,
         holdReason: hold?.reason ?? null,
         holdDetails,
-        generatedOrderId: order?.id ?? null,
-        generatedOrderStatus: order?.status ?? null,
+        generatedOrderId: dispatch?.id??order?.id ?? null,
+        generatedOrderStatus: dispatch?.holdState??dispatch?.status??order?.status ?? null,
       };
     });
 

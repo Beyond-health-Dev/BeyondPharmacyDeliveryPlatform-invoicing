@@ -135,7 +135,7 @@ export default function RecurringOrderForm({
 
     const formData = new FormData(e.currentTarget);
     const patientName = selectedPatient?.name ?? patientNameFreeText;
-    const res = await fetch(`/api/${storeSlug}/recurring`, {
+    try{const res = await fetch(`/api/${storeSlug}/recurring`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
@@ -156,10 +156,11 @@ export default function RecurringOrderForm({
       }),
     });
 
-    if (!res.ok) {
-      const err = await res.json();
+    const err=await res.json();
+    if (!res.ok && !err.saved) {
       setError(err.error || "Failed to create");
     } else {
+      if(err.saved)setError(err.error);
       (e.target as HTMLFormElement).reset();
       setSelectedDays([1]);
       setRecurrenceIntervalWeeks(1);
@@ -175,7 +176,7 @@ export default function RecurringOrderForm({
       onScheduleChange();
       router.refresh();
     }
-    setLoading(false);
+    }catch{setError("Save could not be confirmed. Check the profile list before retrying.");}finally{setLoading(false);}
   };
 
   const fieldId = useId();

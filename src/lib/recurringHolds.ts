@@ -92,6 +92,7 @@ export function undoDayHold(row: RecurringSkipCandidate | null): "none" | "delet
 }
 
 export interface VacationHold {
+  holdReason?:string|null;
   isOnHold: boolean;
   holdStart: Date | null;
   holdEnd: Date | null;

@@ -86,6 +86,7 @@ export interface RecurringGenerationResult {
   existing: number;
   skipped: number;
   unprocessed: number;
+  failed?:number;misconfigured?:number;held?:number;duplicate?:number;
 }
 
 export function getVancouverDeliveryDateInfo(now = new Date()): DeliveryDateInfo {
@@ -144,6 +145,8 @@ export function formatGenerationMessage(result: RecurringGenerationResult) {
 }
 
 function formatProfileMessage(result: RecurringGenerationResult) {
+  if(result.failed||result.misconfigured)return result.created+" created · "+(result.failed??0)+" failed · "+(result.misconfigured??0)+" routing errors. Review Activity and Orders before retrying.";
+  if(result.held && !result.created&&!result.unprocessed)return result.held+" held · "+result.existing+" already active.";
   if (result.unprocessed > 0) {
     return `${result.created} order${result.created === 1 ? "" : "s"} generated before the time limit — ${result.unprocessed} profile(s) remaining. Click "Generate Today's Orders" again to continue.`;
   }
@@ -208,6 +211,7 @@ export function isRecurringScheduleDue(
 
 export interface RecurringGenerationOptions {
   storeId?:string;
+  profileId?:string;
   // Wall-clock budget for the whole run; the loop stops cleanly when exceeded.
   timeBudgetMs?: number;
   // The caller will automatically start a continuation run — switches the
@@ -232,7 +236,7 @@ export async function generateRecurringOrders(
 
   // Batch: auto-clear all expired holds in one query
   const clearedHolds = await prisma.recurringOrder.updateMany({
-    where: { ...scope, isOnHold: true, holdEnd: { lt: deliveryDate.dayStart } },
+    where: { ...scope,id:opts.profileId, isOnHold: true, holdEnd: { lt: deliveryDate.dayStart } },
     data: { isOnHold: false, holdStart: null, holdEnd: null },
   });
   if (clearedHolds.count > 0) {
@@ -241,7 +245,7 @@ export async function generateRecurringOrders(
 
   // Release future-dated manual Spoke handoffs whose delivery day has arrived,
   // and flag yesterday's stops that Anchor never progressed.
-  const releasedDispatches = await releaseDueSpokeDispatches(deliveryDate,opts.storeId);
+  const releasedDispatches = opts.profileId?0:await releaseDueSpokeDispatches(deliveryDate,opts.storeId);
   if (releasedDispatches > 0) {
     console.log(`[CRON] Released ${releasedDispatches} scheduled Spoke dispatch(es)`);
   }
@@ -255,7 +259,7 @@ export async function generateRecurringOrders(
   // Active recurring orders whose vacation hold (if any) doesn't cover today.
   // A hold set ahead of time must not stop the deliveries before it starts.
   const activeRecurringOrders = await prisma.recurringOrder.findMany({
-    where: { ...scope,
+    where: { ...scope,id:opts.profileId,
       isActive: true,
     },
     orderBy: [{ createdAt: "asc" }, { id: "asc" }],
@@ -273,7 +277,7 @@ export async function generateRecurringOrders(
       deliveryZone: {
         include: {
           defaultDriver: {
-            select: { id: true, role: true, isActive: true, storeId: true },
+            select: { id: true, role: true, isActive: true, storeId: true,name:true,email:true },
           },
         },
       },
@@ -389,6 +393,7 @@ export async function generateRecurringOrders(
   const misconfiguredByStore = new Map<string, number>();
 
   let created = 0;
+  let failed=0, held=0, duplicate=0;
   let due = 0;
   let existing = 0;
   let skipped = 0;
@@ -457,7 +462,7 @@ export async function generateRecurringOrders(
     const seenForStore = seenDueByStore.get(recurring.storeId);
     if (seenForStore?.some((person) => recurringPeopleMatch(person, recurringPerson))) {
       console.log(`[CRON] Skipping duplicate recurring profile for ${recurring.id}`);
-      skipped++;
+      skipped++;duplicate++;
       continue;
     }
     if (seenForStore) {
@@ -468,6 +473,7 @@ export async function generateRecurringOrders(
 
     // One-day holds from the calendar, and Skip This Week.
     if (hasRecurringSkipForDate(recurring.skips, deliveryDate)) {
+      held++;
       console.log(`[CRON] Skipping recurring order for ${recurring.id} (skip record exists)`);
       skipped++;
       continue;
@@ -496,10 +502,9 @@ export async function generateRecurringOrders(
       continue;
     }
 
-    const selectedDriverId = validDriverId(
-      recurring.assignedDriver,
-      recurring.storeId
-    );
+    if(!recurring.deliveryZone.isActive || recurring.deliveryZone.storeId!==recurring.storeId){failed++;continue;}
+    const effective=validDriverId(recurring.assignedDriver,recurring.storeId)?recurring.assignedDriver:recurring.deliveryZone.defaultDriver;
+    const selectedDriverId = validDriverId(effective,recurring.storeId);
 
     if (isSelectedSpokeProvider(selectedDriverId)) {
       try {
@@ -514,11 +519,11 @@ export async function generateRecurringOrders(
             slug: recurring.store.slug,
             name: recurring.store.name,
           },
-          selectedProviderUser: recurring.assignedDriver
+          selectedProviderUser: effective
             ? {
-                id: recurring.assignedDriver.id,
-                name: recurring.assignedDriver.name ?? "Anchor",
-                email: recurring.assignedDriver.email ?? "",
+                id: effective.id,
+                name: effective.name ?? "Anchor",
+                email: effective.email ?? "",
               }
             : null,
           patientName: recurring.patientName,
@@ -545,6 +550,7 @@ export async function generateRecurringOrders(
           console.log(`[CRON] Sent recurring order for ${recurring.id} (${recurring.storeId}) to Spoke`);
         }
       } catch (err) {
+        failed++;
         console.warn(`[CRON] Failed to send recurring order for ${recurring.id} to Spoke:`, err instanceof Error ? err.name : "OperationError");
         skipped++;
         // Surface the miss to pharmacy staff — a log line alone means this
@@ -634,6 +640,7 @@ export async function generateRecurringOrders(
         existing++;
       } else {
         // A real database failure — never mislabel it as a duplicate.
+        failed++;
         console.error(`[CRON] Failed to create order for ${recurring.id}:`, err instanceof Error ? err.name : "OperationError");
         skipped++;
       }
@@ -660,7 +667,7 @@ export async function generateRecurringOrders(
     released: releasedDispatches,
     total: recurringOrders.length,
     due,
-    created,
+    created,failed,held,duplicate,misconfigured:[...misconfiguredByStore.values()].reduce((sum,n)=>sum+n,0),
     existing,
     skipped,
     unprocessed,

@@ -131,7 +131,7 @@ export async function GET(
     if (!activeDays) continue;
     if (!activeDays.includes(deliveryDate.dayOfWeek)) continue;
     if (!isRecurringScheduleDue(recurring, deliveryDate)) continue;
-    if (hasRecurringSkipForDate(recurring.skips, deliveryDate)) continue;
+
 
     const recurringPerson = {
       patientId: recurring.patientId,
@@ -149,6 +149,7 @@ export async function GET(
       continue;
     }
     seenDueRecurringPeople.push(recurringPerson);
+    if (hasRecurringSkipForDate(recurring.skips, deliveryDate)) continue;
 
     rows.push(
       [

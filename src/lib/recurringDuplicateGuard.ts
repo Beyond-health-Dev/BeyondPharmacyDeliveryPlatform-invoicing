@@ -20,11 +20,13 @@ export interface RecurringPersonInput {
 }
 
 export interface RecurringDuplicateInput extends RecurringPersonInput {
+  recurrenceIntervalWeeks?:number; recurrenceAnchorDate?:Date;
   storeId: string;
   activeDays: number[];
 }
 
 export interface RecurringDuplicateRecord extends RecurringPersonInput {
+  recurrenceIntervalWeeks?:number; recurrenceAnchorDate?:Date;
   id: string;
   storeId: string;
   activeDays: string;
@@ -56,6 +58,7 @@ type RecurringDuplicateClient = {
 };
 
 export const recurringDuplicateSelect = {
+  recurrenceIntervalWeeks:true,recurrenceAnchorDate:true,
   id: true,
   storeId: true,
   patientId: true,
@@ -202,6 +205,7 @@ export function recurringPeopleMatch(
   // old address and one at a new address. Those are two deliveries, not one:
   // treating them as duplicates made the cron generate the older (old-address)
   // profile and silently skip the current one.
+  if(first.patientId&&second.patientId&&first.patientId!==second.patientId)return false;
   if (sameLinkedPatient(first, second)) {
     return sameDeliveryAddress(
       {
@@ -228,6 +232,12 @@ export function recurringPeopleMatch(
   return !a.phone || !b.phone || a.phone === b.phone;
 }
 
+type Cadence={recurrenceIntervalWeeks?:number;recurrenceAnchorDate?:Date}
+export function overlapWeeks(a:Cadence,b:Cadence){
+ if(a.recurrenceIntervalWeeks!==2||b.recurrenceIntervalWeeks!==2||!a.recurrenceAnchorDate||!b.recurrenceAnchorDate)return true;
+ const parity=(d:Date)=>Math.floor((+d-d.getUTCDay()*86400000)/604800000);
+ return (parity(a.recurrenceAnchorDate)-parity(b.recurrenceAnchorDate))%2===0;
+}
 export function overlappingRecurringDays(first: number[], second: number[]) {
   const secondSet = new Set(second);
   return first.filter((day) => secondSet.has(day));
@@ -265,6 +275,7 @@ export async function findRecurringDuplicate(
   })) as RecurringDuplicateRecord[];
 
   for (const recurringOrder of recurringOrders) {
+    if(!overlapWeeks(input,recurringOrder))continue;
     // Deliberately broader than recurringPeopleMatch: the same patient record
     // on overlapping days is flagged at ANY address. When a patient moves,
     // this is what stops a new-address profile being added while the old one
@@ -308,7 +319,7 @@ export function buildRecurringDuplicateCleanupPlan(
     for (const day of activeDays) {
       const claimKey = `${order.storeId}:${day}`;
       const claims = claimsByStoreDay.get(claimKey) ?? [];
-      const keeper = claims.find((claim) => recurringPeopleMatch(claim, order));
+      const keeper = claims.find((claim) => overlapWeeks(claim,order)&&recurringPeopleMatch(claim, order));
 
       if (!keeper) {
         claims.push(order);

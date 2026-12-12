@@ -9,7 +9,7 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock("@/lib/auth", () => ({ auth: mocks.auth }));
 vi.mock("@/lib/store", () => ({ resolveStore: mocks.resolveStore }));
-vi.mock("@/lib/db", () => ({ prisma: { recurringOrder: { findMany: mocks.findMany } } }));
+vi.mock("@/lib/db", () => ({ prisma: {externalDispatch:{findMany:async()=>[]}, recurringOrder: { findMany: mocks.findMany } } }));
 
 import { GET } from "../route";
 

@@ -52,8 +52,9 @@ describe("weekly calendar holds", () => {
     const result = groupWeeklyHolds([entry({ date: "2026-11-27", recurringOrderId: "second" }), entry({ holdDetails: details }), entry()]);
     expect(result).toHaveLength(1);
     expect(result[0].holds).toEqual([
-      { type: "INSTANCE", reason: "Collecting in store", dates: ["2026-11-24", "2026-11-27"] },
+      { type: "INSTANCE", reason: "Collecting in store", dates: ["2026-11-24"] },
       { type: "WEEK", reason: "Away", dates: ["2026-11-24"] },
+      {type:"INSTANCE", reason:"Collecting in store",dates:["2026-11-27"]},
     ]);
   });
   it("keeps namesakes and unlinked profiles distinct and omits resumed deliveries", () => {

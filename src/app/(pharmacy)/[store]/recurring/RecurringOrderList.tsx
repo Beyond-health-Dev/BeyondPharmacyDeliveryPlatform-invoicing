@@ -1,4 +1,5 @@
 "use client";
+import {scheduleRequest} from "@/lib/scheduleRequest";
 
 import { useRouter } from "next/navigation";
 import { useMemo, useState } from "react";
@@ -82,7 +83,7 @@ function lastNameGroup(patientName: string) {
 }
 
 export default function RecurringOrderList({
-  orders,
+  orders:allOrders,
   drivers,
   storeSlug,
   zones,
@@ -103,6 +104,7 @@ export default function RecurringOrderList({
   const [generating, setGenerating] = useState(false);
   const [generateMsg, setGenerateMsg] = useState("");
   const [actionError, setActionError] = useState("");
+  const [inactive,setInactive]=useState(false);
   const [activeDriverFilter, setActiveDriverFilter] = useState<string>(ALL);
   const [searchQuery, setSearchQuery] = useState("");
   const [editingDaysId, setEditingDaysId] = useState<string | null>(null);
@@ -119,6 +121,7 @@ export default function RecurringOrderList({
     () => new Set()
   );
 
+  const orders=useMemo(()=>allOrders.filter(o=>inactive?!o.isActive:o.isActive),[allOrders,inactive]);
   const driverCounts = useMemo(() => {
     const counts: Record<string, number> = { [ALL]: orders.length, [UNASSIGNED]: 0 };
     for (const d of drivers) counts[d.id] = 0;
@@ -175,7 +178,7 @@ export default function RecurringOrderList({
               ? `${data.created} order${data.created === 1 ? "" : "s"} generated for today.`
               : "Today\u2019s orders have already been generated.")
         );
-        router.refresh();
+        router.refresh();onScheduleChange();
       } else {
         setGenerateMsg("Failed to generate orders.");
       }
@@ -207,11 +210,11 @@ export default function RecurringOrderList({
 
   const patchRecurring = (id: string, payload: unknown) =>
     runAction(id, () =>
-      fetch(`/api/${storeSlug}/recurring/${id}`, {
+      scheduleRequest(`/api/${storeSlug}/recurring/${id}`, {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(payload),
-      })
+      },confirm)
     );
 
   const toggleHold = async (id: string, isOnHold: boolean) => {
@@ -224,16 +227,18 @@ export default function RecurringOrderList({
       });
       if (!range) return;
 
-      await patchRecurring(id, { isOnHold: true, holdStart: range.start, holdEnd: range.end });
+      const reason=window.prompt("Vacation hold reason (optional)","");if(reason===null)return;
+      await patchRecurring(id, { isOnHold: true,reason, holdStart: range.start, holdEnd: range.end });
     } else {
       await patchRecurring(id, { isOnHold: false });
     }
   };
 
   const toggleSkip = async (id: string, currentlySkipped: boolean) => {
+    const reason=currentlySkipped?"":window.prompt("Reason for skipping this week (optional)","");if(reason===null)return;
     const action = currentlySkipped ? "unskip" : "skip";
     await runAction(id, () =>
-      fetch(`/api/${storeSlug}/recurring/${id}/${action}`, { method: "POST" })
+      scheduleRequest(`/api/${storeSlug}/recurring/${id}/${action}`, {method:"POST",body:JSON.stringify({scope:"WEEK",reason})},confirm)
     );
   };
 
@@ -358,7 +363,7 @@ export default function RecurringOrderList({
       return;
     }
     await runAction(id, () =>
-      fetch(`/api/${storeSlug}/recurring/${id}`, { method: "DELETE" })
+      scheduleRequest(`/api/${storeSlug}/recurring/${id}`, { method: "DELETE" },confirm)
     );
   };
 
@@ -427,6 +432,7 @@ export default function RecurringOrderList({
         </div>
       )}
       <div className="px-6 py-3 border-b border-hairline flex flex-wrap gap-2">
+        <button type="button" className="text-sm underline" onClick={()=>{setInactive(v=>!v);setActiveDriverFilter(ALL)}}>{inactive?"Show active":"Show inactive"}</button>
         <DriverTab
           label="All"
           count={driverCounts[ALL]}

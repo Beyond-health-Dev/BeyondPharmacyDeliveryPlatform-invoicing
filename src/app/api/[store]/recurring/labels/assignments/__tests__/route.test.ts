@@ -191,7 +191,7 @@ describe("PUT /api/[store]/recurring/labels/assignments", () => {
       { ids: ["r_dup"], labelSheets: null },
     ]);
     expect(mocks.transaction).toHaveBeenCalledTimes(1);
-    expect(mocks.transaction.mock.calls[0][0]).toHaveLength(3);
+    expect(mocks.updateMany).toHaveBeenCalledTimes(3);
   });
 
   it("skips and counts ids that aren't this store's active profiles", async () => {
@@ -225,10 +225,10 @@ describe("PUT /api/[store]/recurring/labels/assignments", () => {
     expect(mocks.transaction).not.toHaveBeenCalled();
   });
 
-  it("counts a profile removed before the write as missing", async () => {
+  it("rolls back a batch when a profile changes before the write", async () => {
     mocks.updateMany.mockResolvedValue({ count: 0 });
     const res = await put({ assignments: [{ id: "r_mon", sheets: ["friday"] }] });
-    expect(await res.json()).toEqual({ updated: 0, missing: 1 });
+    expect(res.status).toBe(409);
   });
 
   it("doesn't write a profile deactivated between the read and the write", async () => {
@@ -248,7 +248,7 @@ describe("PUT /api/[store]/recurring/labels/assignments", () => {
         { id: "r_old", sheets: ["friday"] },
       ],
     });
-    expect(await res.json()).toEqual({ updated: 1, missing: 1 });
+    expect(res.status).toBe(409);
     for (const [args] of mocks.updateMany.mock.calls) expect(args.where.isActive).toBe(true);
   });
 
@@ -284,7 +284,7 @@ describe("PUT /api/[store]/recurring/labels/assignments", () => {
     expect(JSON.stringify(body)).not.toMatch(/deadlock|RecurringOrder/);
     // Every write went into that one transaction, so none of them happened.
     expect(mocks.transaction).toHaveBeenCalledTimes(1);
-    expect(mocks.transaction.mock.calls[0][0]).toHaveLength(mocks.updateMany.mock.calls.length);
+    expect(typeof mocks.transaction.mock.calls[0][0]).toBe("function");
     expect(logged).toHaveBeenCalled();
     logged.mockRestore();
   });

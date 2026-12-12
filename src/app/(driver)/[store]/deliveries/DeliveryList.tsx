@@ -16,7 +16,7 @@ import {
 import { toneBadgeClasses } from "@/lib/statusTheme";
 
 interface SerializedDelivery {
-  id: string;revision?:number;
+  id: string;revision?:number;held?:boolean;
   patientName: string;
   deliveryAddress: string;
   deliveryCity: string;
@@ -56,7 +56,7 @@ export default function DeliveryList({
     );
   });
 
-  const batch=filtered.filter(d=>d.scheduledDate.startsWith(selectedDate)&&["ASSIGNED","PICKED_UP","IN_TRANSIT"].includes(d.status));
+  const batch=filtered.filter(d=>!d.held&&d.scheduledDate.startsWith(selectedDate)&&["ASSIGNED","PICKED_UP","IN_TRANSIT"].includes(d.status));
   const active = filtered.filter((d) => d.status !== "DELIVERED");
   const delivered = filtered.filter((d) => d.status === "DELIVERED");
 
@@ -129,7 +129,8 @@ export default function DeliveryList({
           <PickUpButton revision={delivery.revision??0} orderId={delivery.id} storeSlug={storeSlug} />
         )}
 
-        {(delivery.status === "PICKED_UP" ||
+        {delivery.held&&<p role="alert" className="text-danger font-semibold">On hold. Contact the pharmacy and confirm return.</p>}
+        {!delivery.held&&(delivery.status === "PICKED_UP" ||
           delivery.status === "IN_TRANSIT") && (
           <Link
             href={`/${storeSlug}/deliver/${delivery.id}`}

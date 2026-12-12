@@ -1,3 +1,5 @@
+import {lockProfile,pauseWork,restoreToday,finishRestore,Confirmation} from "@/lib/holdWorkflow";
+import {validDay} from "@/lib/vancouverDate";
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/db";
 import { requireStoreAdmin } from "@/lib/storeAccess";
@@ -108,6 +110,9 @@ export async function PATCH(
           { status: 400 }
         );
       }
+      if(!validDay(body.holdStart)||!validDay(body.holdEnd))return NextResponse.json({error:"Invalid hold dates"},{status:400});
+      updateData.holdReason=typeof body.reason==="string"&&body.reason.trim()?body.reason.trim().slice(0,300):"Reason not recorded";
+      updateData.holdAuthorId=access.session.user.id;
       const start = new Date(body.holdStart);
       const end = new Date(body.holdEnd);
       if (isNaN(start.getTime()) || isNaN(end.getTime())) {
@@ -180,7 +185,7 @@ export async function PATCH(
   const nextIsActive =
     typeof body.isActive === "boolean" ? body.isActive : existing.isActive;
   const shouldCheckDuplicate =
-    nextIsActive && (body.isActive === true || "activeDays" in body);
+    nextIsActive && (body.isActive === true || "activeDays" in body || "recurrenceIntervalWeeks" in body || "recurrenceAnchorDate" in body);
 
   if (shouldCheckDuplicate) {
     if (!nextActiveDays) {
@@ -200,7 +205,7 @@ export async function PATCH(
         deliveryAddress: existing.deliveryAddress,
         deliveryCity: existing.deliveryCity,
         deliveryPostalCode: existing.deliveryPostalCode,
-        activeDays: nextActiveDays,
+        activeDays: nextActiveDays,recurrenceIntervalWeeks:Number(updateData.recurrenceIntervalWeeks??existing.recurrenceIntervalWeeks),recurrenceAnchorDate:(updateData.recurrenceAnchorDate as Date)??existing.recurrenceAnchorDate,
       },
       { excludeId: id }
     );
@@ -218,7 +223,11 @@ export async function PATCH(
     }
   }
 
-  const updated = await prisma.recurringOrder.update({
+  try{
+  const change=await prisma.$transaction(async tx=>{
+  const locked=await lockProfile(tx,id,store.id);
+  if(!locked||+locked.updatedAt!==+existing.updatedAt)return null;
+  const updated = await tx.recurringOrder.update({
     where: { id, storeId: store.id },
     data: updateData,
   });
@@ -239,7 +248,7 @@ export async function PATCH(
       // profile driver, else the zone's default driver, else unassigned.
       let effectiveDriverId = newDriverId;
       if (!effectiveDriverId) {
-        const zone = await prisma.deliveryZone.findUnique({
+        const zone = await tx.deliveryZone.findUnique({
           // The zone sent in this same request wins over the stored one.
           where: { id: (updateData.deliveryZoneId as string | undefined) ?? existing.deliveryZoneId },
           select: {
@@ -261,7 +270,7 @@ export async function PATCH(
 
       // Only orders still in the pharmacy's hands move; anything picked up,
       // in transit, or settled is deliberately left with its current driver.
-      const synced = await prisma.order.updateMany({
+      const synced = await tx.order.updateMany({
         where: {
           recurringOrderId: id,
           storeId: store.id,
@@ -277,7 +286,15 @@ export async function PATCH(
     }
   }
 
-  return NextResponse.json({ ...updated, reassignedOrders });
+  let pending=0, outcome;
+  if(body.isOnHold===true)pending=await pauseWork(tx,id,store.id,updated.holdStart!,new Date(+updated.holdEnd!+86400000));
+  if(body.isActive===false)pending=await pauseWork(tx,id,store.id,getVancouverDeliveryDateInfo().dayStart);
+  if(body.isOnHold===false&&locked.isOnHold)outcome=await restoreToday(tx,id,store.id,body.confirmTarget);
+  return {...updated,reassignedOrders,pending,outcome};
+  });
+  if(!change)return NextResponse.json({error:"Profile changed. Refresh to review."},{status:409});
+  return NextResponse.json({...change,warning:await finishRestore(change.outcome,id,store.id)});
+  }catch(e){if(e instanceof Confirmation)return NextResponse.json({confirmTarget:e.message},{status:409});throw e;}
 }
 
 export async function DELETE(
@@ -294,14 +311,9 @@ export async function DELETE(
     return NextResponse.json({ error: "Recurring order not found" }, { status: 404 });
   }
 
-  await prisma.$transaction([
-    // Delete all skip records (required FK)
-    prisma.recurringOrderSkip.deleteMany({ where: { recurringOrderId: id } }),
-    // Unlink existing orders (preserve delivery history)
-    prisma.order.updateMany({ where: { recurringOrderId: id }, data: { recurringOrderId: null } }),
-    // Delete the recurring order
-    prisma.recurringOrder.delete({ where: { id } }),
-  ]);
-
-  return NextResponse.json({ message: "Recurring order deleted" });
+  const pending=await prisma.$transaction(async tx=>{
+    await tx.recurringOrder.update({where:{id,storeId:store.id},data:{isActive:false}});
+    return pauseWork(tx,id,store.id,getVancouverDeliveryDateInfo().dayStart);
+  });
+  return NextResponse.json({message:"Profile archived",pending});
 }

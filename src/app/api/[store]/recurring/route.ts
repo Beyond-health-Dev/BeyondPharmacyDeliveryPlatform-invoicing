@@ -112,7 +112,7 @@ export async function POST(
     where: { id: body.deliveryZoneId, storeId: store.id, isActive: true },
     include: {
       defaultDriver: {
-        select: { id: true, role: true, isActive: true, storeId: true },
+        select: { id: true,role:true,isActive:true,storeId:true,name:true,email:true },
       },
     },
   });
@@ -182,7 +182,7 @@ export async function POST(
     deliveryAddress,
     deliveryCity,
     deliveryPostalCode,
-    activeDays,
+    activeDays,recurrenceIntervalWeeks,recurrenceAnchorDate,
   });
 
   if (duplicate) {
@@ -198,7 +198,8 @@ export async function POST(
       { recurrenceIntervalWeeks, recurrenceAnchorDate },
       deliveryDate
     );
-  const routeTodayToSpoke = isSelectedSpokeProvider(assignedDriverId);
+  const effectiveDriver=assignedDriver??(isValidStoreDriver(zone.defaultDriver,store.id)?zone.defaultDriver:null);
+  const routeTodayToSpoke = isSelectedSpokeProvider(effectiveDriver?.id);
 
   const { recurringOrder, finalPatientId, finalAddressId } = await prisma.$transaction(async (tx) => {
     let finalPatientId = patientId;
@@ -306,7 +307,7 @@ export async function POST(
           slug: store.slug,
           name: store.name,
         },
-        selectedProviderUser: assignedDriver,
+        selectedProviderUser: effectiveDriver,
         patientName,
         patientPhone,
         deliveryAddress,
@@ -331,8 +332,8 @@ export async function POST(
         {
           // The profile itself committed before the dispatch attempt — say so,
           // or staff re-enter it and trip the duplicate guard.
-          error: `Recurring profile was saved, but today's Spoke dispatch failed: ${spokeError.message} Use "Generate Today's Orders" to retry.`,
-          external: true,
+          error: `Recurring profile was saved, but today's Spoke dispatch failed: ${spokeError.message} Check the affected stop on Orders before retrying.`,
+          saved:true,external: true,
           provider: "SPOKE",
           recurringOrder,
         },

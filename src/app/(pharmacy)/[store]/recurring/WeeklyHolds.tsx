@@ -157,8 +157,8 @@ export default function WeeklyHolds({ instances, weekLabel, busy, error, refresh
                   {patient.holds.map((hold) => {
                     const note = holdNote(hold);
                     return (
-                      <div className={styles.holdDetail} key={JSON.stringify([hold.type, hold.reason])}>
-                        <p>{HOLD_TYPE_LABELS[hold.type]} · {hold.dates.map((date) => shortDate.format(new Date(date + "T00:00:00Z"))).join(" · ")}</p>
+                      <div className={styles.holdDetail} key={JSON.stringify([hold.type, hold.reason,hold.destination,hold.dates])}>
+                        {hold.destination&&<p>{hold.destination}</p>}<p>{HOLD_TYPE_LABELS[hold.type]} · {hold.dates.map((date) => shortDate.format(new Date(date + "T00:00:00Z"))).join(" · ")}</p>
                         {note && <p>{note}</p>}
                       </div>
                     );

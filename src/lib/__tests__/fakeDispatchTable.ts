@@ -208,7 +208,7 @@ export function addRow(fields: Partial<ExternalDispatch> = {}): ExternalDispatch
     lastWebhookEventType: null,
     trackingLink: null,
     deliveredAt: null,
-    occurrenceId:crypto.randomUUID(),revision:0,extraDelivery:false,requestHash:null,resolvedAt:null, failedAt: null,
+    profileId:null,holdState:null,occurrenceId:crypto.randomUUID(),revision:0,extraDelivery:false,requestHash:null,resolvedAt:null, failedAt: null,
     errorMessage: null,
     storeId: STORE.id,
     createdById: "admin_1",

@@ -1,4 +1,5 @@
 "use client";
+import {scheduleRequest} from "@/lib/scheduleRequest";
 
 import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
@@ -48,7 +49,7 @@ interface CalendarInstance extends WeeklyHoldInstance {
   assignedDriverName: string | null;
   assignedDriverId: string | null;
   skipDate: string | null;
-  generatedOrderStatus: string | null;
+  generatedOrderStatus: string | null;plannedDriverName?:string|null;
 }
 
 interface CalendarResponse {
@@ -272,7 +273,7 @@ export default function RecurringCalendar({
     const action = instance.isHeld ? "unskip" : "skip";
     const fallback = "Failed to update calendar hold";
     try {
-      const res = await fetch(
+      const res = await scheduleRequest(
         `/api/${storeSlug}/recurring/${instance.recurringOrderId}/${action}`,
         {
           method: "POST",
@@ -283,7 +284,7 @@ export default function RecurringCalendar({
             ...(instance.holdType === "WEEK" ? { scope: "WEEK" } : {}),
             ...(holding ? { reason } : {}),
           }),
-        }
+        },confirm
       );
       if (!res.ok) {
         const body = await res.json().catch(() => ({}));
@@ -531,6 +532,7 @@ export default function RecurringCalendar({
                 label="Status"
                 value={holdLabel(selectedInstance) ?? "Scheduled"}
               />
+              {selectedInstance.plannedDriverName&&selectedInstance.plannedDriverName!==selectedInstance.assignedDriverName&&<QuickViewRow label="Planned driver" value={selectedInstance.plannedDriverName}/>}
               {selectedInstance.generatedOrderStatus && (
                 <QuickViewRow
                   label="Generated order"

@@ -39,6 +39,7 @@ import {
 
 // What the card and its Rearrange panel need from each recurring profile.
 interface LabelSheetOrder {
+  revision?:string;
   id: string;
   patientName: string;
   deliveryAddress: string;
@@ -272,6 +273,7 @@ function RearrangeLabelsPanel({
   // Mounted when the panel opens. On a touch screen, focusing the search box
   // would open the keyboard over the list, so the panel itself takes focus.
   const [focusSearch] = useState(() => window.matchMedia("(pointer: fine)").matches);
+  const [versions]=useState(()=>Object.fromEntries(orders.map(o=>[o.id,o.revision])));
   const [draft, setDraft] = useState<LabelSheetDraft>(() => new Map());
   const [query, setQuery] = useState("");
   const [expanded, setExpanded] = useState<ReadonlySet<string>>(() => new Set());
@@ -356,11 +358,12 @@ function RearrangeLabelsPanel({
       const res = await fetch(`/api/${storeSlug}/recurring/labels/assignments`, {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ assignments: labelSheetAssignments(draft) }),
+        body: JSON.stringify({ versions,assignments: labelSheetAssignments(draft) }),
       });
       const body = await res.json().catch(() => null);
       // Only the route's own reply counts: an expired session is redirected
       // to the sign-in page, which comes back as a normal page.
+      if(res.status===409){setError(body.error);return;}
       if (res.status === 401 || (res.ok && body === null)) {
         setError("Your session may have expired. Reload the page and sign in again. Nothing was saved.");
         return;

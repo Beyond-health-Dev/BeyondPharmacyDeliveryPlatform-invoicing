@@ -24,7 +24,7 @@ export default async function RecurringPage({
   const todayStart = new Date(`${vancouverTodayKey()}T00:00:00.000Z`);
   const [recurringOrders, zones, drivers] = await Promise.all([
     prisma.recurringOrder.findMany({
-      where: { storeId: store.id, isActive: true },
+      where: { storeId: store.id },
       include: {
         deliveryZone: true,
         assignedDriver: { select: { id: true, name: true } },
@@ -62,8 +62,8 @@ export default async function RecurringPage({
   }));
   // Same visibility rule the delivery label sheets use (fully duplicated
   // profiles hidden, partly duplicated ones keep only their own days).
-  const orderItems = visibleRecurringProfiles(recurringOrders).map(({ order: o, activeDays }) => ({
-    id: o.id,
+  const orderItems = [...visibleRecurringProfiles(recurringOrders.filter(o=>o.isActive)),...visibleRecurringProfiles(recurringOrders.filter(o=>!o.isActive))].map(({ order: o, activeDays }) => ({
+    id: o.id,revision:o.updatedAt.toISOString(),
     patientName: o.patientName,
     deliveryAddress: o.deliveryAddress,
     deliveryCity: o.deliveryCity,

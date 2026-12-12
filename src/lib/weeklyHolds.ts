@@ -20,7 +20,7 @@ export function holdsForCalendarDate(
   // week part shows that.
   if (week) holds.push({ type: "WEEK", reason: week.scope === WEEK_OVER_DAY ? WEEK_SKIP_REASON : week.reason?.trim() || null });
   if (singleDay) holds.push({ type: "INSTANCE", reason: singleDay.reason?.trim() || null });
-  if (isVacationHoldActive(vacation, day)) holds.push({ type: "TEMPLATE", reason: null });
+  if (isVacationHoldActive(vacation, day)) holds.push({ type: "TEMPLATE", reason: vacation.holdReason??null });
   return holds;
 }
 
@@ -53,7 +53,7 @@ export function instanceHolds(row: WeeklyHoldInstance): CalendarHold[] {
   return row.holdDetails?.length ? row.holdDetails : [{ type: row.holdType ?? "INSTANCE", reason: row.holdReason }];
 }
 
-type HoldDates = CalendarHold & { dates: string[] };
+type HoldDates = CalendarHold & { dates: string[]; destination?:string };
 
 export function groupWeeklyHolds(instances: readonly WeeklyHoldInstance[]) {
   const patients = new Map<string, {
@@ -75,10 +75,11 @@ export function groupWeeklyHolds(instances: readonly WeeklyHoldInstance[]) {
     }
     for (const detail of instanceHolds(row)) {
       const reason = detail.reason?.trim() || null;
-      const key = JSON.stringify([detail.type, reason]);
+      const destination=[row.deliveryAddress,row.deliveryCity].filter(Boolean).join(", ");
+      const key = JSON.stringify([row.recurringOrderId,destination,detail.type,reason]);
       let group = patient.reasons.get(key);
       if (!group) {
-        group = { type: detail.type, reason, dates: [] };
+        group = { type: detail.type, reason, dates: [],...(patient.address!==destination?{destination}:{}) };
         patient.reasons.set(key, group);
       }
       if (!group.dates.includes(row.date)) group.dates.push(row.date);
@@ -87,7 +88,7 @@ export function groupWeeklyHolds(instances: readonly WeeklyHoldInstance[]) {
   return Array.from(patients, ([id, patient]) => ({
     id,
     name: patient.name,
-    address: (nameCounts.get(patient.name) ?? 0) > 1 ? patient.address : null,
+    address: [...patient.reasons.values()].some(r=>r.destination)||(nameCounts.get(patient.name) ?? 0) > 1 ? patient.address : null,
     holds: Array.from(patient.reasons.values(), (hold) => ({ ...hold, dates: hold.dates.sort() }))
       .sort((a, b) => a.dates[0].localeCompare(b.dates[0])),
   })).sort((a, b) => a.name.localeCompare(b.name, "en-CA") || a.id.localeCompare(b.id));

@@ -1,3 +1,4 @@
+import {isVacationHoldActive,hasRecurringSkipForDate} from "@/lib/recurringHolds";
 import { requireStoreAdmin } from "@/lib/storeAccess";
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/db";
@@ -54,6 +55,12 @@ export async function POST(
     return NextResponse.json({ error: "This Anchor order wasn't found. Refresh the page." }, { status: 404 });
   }
 
+  if(dispatch.holdState)return NextResponse.json({error:"Dispatch held. Reconcile with Anchor."},{status:409});
+  if(dispatch.profileId){
+   const profile=await prisma.recurringOrder.findFirst({where:{id:dispatch.profileId,storeId:store.id,isActive:true},include:{skips:true,deliveryZone:true}});
+   const sunday=new Date(dispatch.scheduledDate);sunday.setUTCDate(sunday.getUTCDate()-sunday.getUTCDay());
+   if(!profile||isVacationHoldActive(profile,dispatch.scheduledDate)||hasRecurringSkipForDate(profile.skips,{dayStart:dispatch.scheduledDate,weekStart:sunday})||(profile.assignedDriverId??profile.deliveryZone.defaultDriverId)!==dispatch.selectedProviderUserId)return NextResponse.json({error:"The profile changed or is held. Review Recurring."},{status:409});
+  }
   if (dispatch.status === "CANCELLED") {
     return NextResponse.json({ error: cancelledMessage(dispatch) }, { status: 409 });
   }

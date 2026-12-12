@@ -37,7 +37,7 @@ export default async function DeliveriesPage({
   const [dateDeliveries, failedFromPreviousDays] = await Promise.all([
     prisma.order.findMany({
       where: {
-        held:false,assignedDriverId: session.user.id,
+        OR:[{held:false},{status:{in:["PICKED_UP","IN_TRANSIT"]}}],assignedDriverId: session.user.id,
         storeId: store.id,
         scheduledDate: { gte: selectedDate, lt: nextDay },
         status: { in: ["ASSIGNED", "PICKED_UP", "IN_TRANSIT", "DELIVERED", "FAILED"] },
@@ -47,7 +47,7 @@ export default async function DeliveriesPage({
     isToday
       ? prisma.order.findMany({
           where: {
-            held:false,assignedDriverId: session.user.id,
+            OR:[{held:false},{status:{in:["PICKED_UP","IN_TRANSIT"]}}],assignedDriverId: session.user.id,
             storeId: store.id,
             scheduledDate: { lt: today },
             status:{in:["FAILED","ASSIGNED","PICKED_UP","IN_TRANSIT"]},isInvoiced:false,
@@ -86,7 +86,7 @@ export default async function DeliveriesPage({
       completedCount={completed.length}
       failedCount={failed.length}
       deliveries={allDeliveries.map((d) => ({
-          id: d.id,revision:d.revision,
+          id: d.id,revision:d.revision,held:d.held,
           patientName: d.patientName,
           deliveryAddress: d.deliveryAddress,
           deliveryCity: d.deliveryCity,

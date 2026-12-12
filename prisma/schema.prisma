@@ -110,6 +110,8 @@ model DeliveryZone {
 }
 
 model RecurringOrder {
+  holdReason String?
+  holdAuthorId String?
   // Preserve deprecated columns until retention review.
   hasFridgeItem Boolean @default(false) @ignore
   fridgeItemNote String? @ignore
@@ -166,7 +168,7 @@ model RecurringOrderSkip {
   createdBy        User           @relation(fields: [createdById], references: [id])
   createdAt        DateTime       @default(now())
 
-  @@unique([recurringOrderId, skipDate])
+  @@unique([recurringOrderId, skipDate, scope])
 }
 
 model Order {
@@ -265,6 +267,9 @@ model InvoiceLineItem {
 }
 
 model Notification {
+  incidentKey String? @unique
+  ownerId String?
+  resolvedAt DateTime?
   id        String   @id @default(cuid())
   orderId   String?
   order     Order?   @relation(fields: [orderId], references: [id])
@@ -307,6 +312,9 @@ model ExternalPlan {
 }
 
 model ExternalDispatch {
+  profileId String?
+  holdState String?
+  @@index([storeId,profileId,scheduledDate])
   occurrenceId String @default(dbgenerated("gen_random_uuid()::text")) @unique
   revision Int @default(0)
   extraDelivery Boolean @default(false)
@@ -385,7 +393,7 @@ model Reminder {
   // null = one-off. N = repeat every N weeks; ticking it off spawns the next.
   repeatIntervalWeeks Int?
   // Set on a spawned follow-up so re-ticking can never duplicate the chain.
-  sourceReminderId String?
+  sourceReminderId String? @unique
   completedAt   DateTime?
   completedById String?
   storeId       String
@@ -396,7 +404,7 @@ model Reminder {
 
   // Serves the daily popup lookup (open reminders due on/before today).
   @@index([storeId, completedAt, remindOn])
-  @@index([sourceReminderId])
+
 }
 
 model CleanupRun {
