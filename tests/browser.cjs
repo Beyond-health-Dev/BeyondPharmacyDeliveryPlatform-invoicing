@@ -222,6 +222,103 @@ async function main() {
     );
     console.log("Reviewed order, batch confirmation, preview reset and final invoice passed");
     for (const path of ["recurring", "invoices", "pricing", "users"]) await go(a, "/surrey/" + path);
+    // Check previous service days separately from today's reviewed batch.
+    const earlyDate = new Date(+new Date(today) - 86400000);
+    await db.order.upsert({
+      where: { id: "visible-old-retry" },
+      update: {},
+      create: {
+        id: "visible-old-retry",
+        storeId: "S",
+        scheduledDate: earlyDate,
+        assignedDriverId: "dS",
+        patientName: "Yesterday Carryover",
+        deliveryCity: "Example",
+        deliveryAddress: "Yesterday Example",
+        deliveryPostalCode: "V1V1V1",
+        deliveryZoneId: "zS",
+        deliveryZoneName: "Test",
+        priceAtCreation: 12,
+        createdById: "adminS",
+        status: "IN_TRANSIT",
+        attemptCount: 2,
+      },
+    });
+    const carry = await login("ds", 360);
+    await go(carry, "/surrey/deliveries");
+    await carry.getByLabel("Search deliveries").fill("Yesterday Carryover");
+    await carry
+      .getByText(/Yesterday Carryover/)
+      .first()
+      .waitFor();
+    await carry.getByText("Attempt #2").first().waitFor();
+    assert.equal(await carry.getByRole("button", { name: /Batch Deliver/ }).count(), 0);
+    await carry.reload({ waitUntil: "networkidle" });
+    await carry
+      .getByText(/Yesterday Carryover/)
+      .first()
+      .waitFor();
+    await carry.context().close();
+    console.log("H19 previous retry remains visible after reload and excluded from today's batch");
+
+    await go(a, "/surrey/recurring");
+    await a.route("**/api/surrey/recurring/generate", (r) =>
+      r.fulfill({ status: 200, json: { created: 1, message: "Generation fixture complete" } }),
+    );
+    const refresh = a.waitForResponse((r) => r.url().includes("/api/surrey/recurring/calendar?") && r.ok());
+    await a
+      .getByRole("button", { name: /Generate Today/ })
+      .first()
+      .click();
+    await refresh;
+    await a.getByText("Generation fixture complete").waitFor();
+    console.log("M11 Generate Today requests an updated calendar after the simulated success");
+    const form = a.locator("#new-recurring-profile");
+    await a.route("**/api/surrey/recurring", (r) =>
+      r.fulfill({ status: 502, json: { saved: true, error: "Saved profile. Check courier transfer." } }),
+    );
+    await form.getByLabel("Patient name").first().fill("Demo One");
+    await a
+      .getByRole("option", { name: /Demo One/ })
+      .first()
+      .click();
+    await a.waitForFunction(() =>
+      Array.from(document.querySelectorAll("input")).some((e) => e.value === "demo_one Example St"),
+    );
+    await form.getByLabel("Delivery Zone").selectOption("zS");
+    await form.getByLabel("Assign Driver").selectOption("anchor");
+    await form.getByRole("button", { name: "Create profile" }).click();
+    await form.getByText("Saved profile. Check courier transfer.").waitFor();
+    assert.equal(await form.getByLabel("Patient name").first().inputValue(), "");
+    assert.equal(await form.getByLabel("Assign Driver").inputValue(), "");
+    console.log("M10 saved recurring form resets and keeps handoff warning after a simulated 502");
+    await go(a, "/surrey/pricing");
+    const price = a.getByLabel("Price for Test", { exact: true });
+    const save = a.getByRole("button", { name: "Save", exact: true });
+    let failed = 0;
+    await a.route("**/api/surrey/zones/zS", (r) =>
+      failed++ ? r.abort() : r.fulfill({ status: 409, json: { error: "Price is out of date" } }),
+    );
+    const row = a
+      .getByRole("row")
+      .filter({ hasText: /\bTest\b/ })
+      .first();
+    await row.getByRole("button", { name: "Edit Price" }).click();
+    await price.fill("14.50");
+    await save.click();
+    await a.getByText("Price is out of date").waitFor();
+    assert.equal(await price.inputValue(), "14.50");
+    assert.ok(await save.isEnabled());
+    await save.click();
+    await a
+      .getByText(/Failed to fetch|Save failed|NetworkError/)
+      .first()
+      .waitFor();
+    assert.ok(await save.isEnabled());
+    assert.equal((await db.deliveryZone.findUniqueOrThrow({ where: { id: "zS" } })).price, 12);
+    console.log(
+      "M15 rejected price edit and connection failure both leave Save available and data unchanged",
+    );
     await db.user.update({ where: { id: "adminS" }, data: { isActive: false } });
     try {
       const blocked = await a.request.get(base + "/api/surrey/notifications", { maxRedirects: 0 });

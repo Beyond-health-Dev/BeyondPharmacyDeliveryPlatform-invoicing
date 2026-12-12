@@ -788,7 +788,116 @@ async function main() {
   assert.equal((await db.recurringOrder.findUniqueOrThrow({ where: { id: rec.id } })).isActive, false);
   assert.equal((await editProfile({ isActive: true, confirmTarget: approval.data.confirmTarget })).code, 200);
   assert.equal((await heldOrder()).status, "ASSIGNED", "H05 reactivation restores only after confirmation");
-  // CHECKS
+  const evidence = [];
+  const duplicate = require("../src/lib/recurringDuplicateGuard.ts");
+  const twoWeeks = (days) => ({
+    recurrenceIntervalWeeks: 2,
+    recurrenceAnchorDate: new Date(+dayStart + days * 86400000),
+  });
+  assert.equal(duplicate.overlapWeeks(twoWeeks(0), twoWeeks(7)), false);
+  assert.equal(duplicate.overlapWeeks(twoWeeks(-14), twoWeeks(0)), true);
+  evidence.push("M13 opposite weeks differ and equal weeks match");
+  const group = require("../src/lib/weeklyHolds.ts").groupWeeklyHolds;
+  const destinations = ["First St", "Second St"].map((where, j) => ({
+    recurringOrderId: "P" + j,
+    patientId: "id",
+    patientName: "Name",
+    isHeld: true,
+    holdType: "INSTANCE",
+    holdReason: "Same",
+    deliveryAddress: where,
+    deliveryCity: "Town",
+    date: dateKey,
+  }));
+  const mixed = group(destinations);
+  assert.equal(mixed.length, 1);
+  assert.equal(mixed[0].holds.length, 2);
+  assert.equal(mixed[0].holds[1].destination, "Second St, Town");
+  evidence.push("M12 two destinations remain distinct for the same reason");
+  const sample = "SYNTHETIC-PRIVATE-" + crypto.randomUUID();
+  const newDue = await db.recurringOrder.create({
+    data: {
+      ...profile,
+      storeId: "S",
+      createdById: admin.id,
+      assignedDriverId: "dS",
+      patientName: sample,
+      patientId: savedPatient.id,
+      deliveryAddress: "Test " + rid,
+      deliveryZoneId: "zS",
+      isOnHold: false,
+      holdEnd: null,
+    },
+  });
+  const logItems = [];
+  const out = Object.fromEntries(["log", "warn", "error"].map((k) => [k, console[k]]));
+  for (const k of Object.keys(out)) console[k] = (...values) => logItems.push(JSON.stringify(values));
+  try {
+    assert.equal(
+      (await clock.generateRecurringOrders(new Date(), { storeId: "S", profileId: newDue.id })).created,
+      1,
+    );
+    assert.equal(
+      (await db.order.findFirstOrThrow({ where: { recurringOrderId: newDue.id } })).patientId,
+      savedPatient.id,
+    );
+    evidence.push("H03 linked patient retained after a real generation");
+    const blank = await req("recurring/[id]/skip", "POST", { scope: "WEEK" }, newDue.id);
+    assert.equal(blank.code, 201);
+    assert.equal(blank.data.reason, "Reason not recorded");
+    evidence.push("M23 absent skip reason does not imply pickup");
+    await clock.generateRecurringOrders(new Date(), { storeId: "S", profileId: newDue.id });
+    assert.ok(logItems.length > 0);
+    assert.ok(!logItems.join("").includes(sample));
+    evidence.push("M16 no synthetic name in captured routine generation logs");
+  } finally {
+    Object.assign(console, out);
+  }
+  const keyOld = crypto.randomUUID();
+  const oldSend = await db.externalDispatch.create({
+    data: {
+      ...copy,
+      deliveryAddress: keyOld,
+      idempotencyKey: keyOld,
+      scheduledDate: new Date(+dayStart - 86400000),
+      status: "SCHEDULED",
+      workflowStep: null,
+      spokeStopId: null,
+      sendToken: null,
+      holdState: null,
+      needsReview: false,
+    },
+  });
+  const countBefore = calls.length;
+  await clock.releaseDueSpokeDispatches({ nextDayStart: new Date(+dayStart + 86400000) }, "S");
+  assert.equal(calls.length, countBefore);
+  assert.equal(
+    (await db.externalDispatch.findUniqueOrThrow({ where: { id: oldSend.id } })).status,
+    "SCHEDULED",
+  );
+  assert.match(dispatchProblem(oldSend), /Missed release/);
+  evidence.push("H36 prior-day unsent stop stayed unsent and triggered manual review");
+  const k = crypto.randomUUID();
+  const blockedRetry = await db.externalDispatch.create({
+    data: {
+      ...copy,
+      deliveryAddress: k,
+      idempotencyKey: k,
+      scheduledDate: dayStart,
+      status: "DISPATCH_FAILED",
+      workflowStep: null,
+      spokeStopId: null,
+      sendToken: null,
+      holdState: "WITHDRAWAL_REQUESTED",
+      needsReview: false,
+    },
+  });
+  const refused = await req("external-dispatches/[id]/retry", "POST", {}, blockedRetry.id);
+  assert.equal(refused.code, 409);
+  assert.equal(calls.length, countBefore);
+  evidence.push("H07 retry refused during withdrawal with no outbound create");
+  console.log(evidence.join("\n"));
+
   console.log("PostgreSQL route checks passed");
 }
 main()
