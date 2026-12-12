@@ -19,12 +19,14 @@ export const { handlers, signIn, signOut, auth } = NextAuth({
           include: { store: true },
         });
 
-        if (!user || !user.isActive) return null;
+        if (
+          !user?.isActive ||
+          (user.storeId && !user.store?.isActive) ||
+          (user.role === "DRIVER" && !user.storeId)
+        )
+          return null;
 
-        const passwordMatch = await bcrypt.compare(
-          credentials.password as string,
-          user.passwordHash
-        );
+        const passwordMatch = await bcrypt.compare(credentials.password as string, user.passwordHash);
 
         if (!passwordMatch) return null;
 
@@ -51,13 +53,26 @@ export const { handlers, signIn, signOut, auth } = NextAuth({
       }
       if (!user) {
         if (typeof token.id !== "string") return null;
-        const current=await prisma.user.findUnique({where:{id:token.id}, select:{
-          isActive:true,role:true,storeId:true,authVersion:true,store:{select:{isActive:true,slug:true}}
-        }});
-        if (!current?.isActive || current.authVersion !== (token.authVersion ?? 0) ||
-          current.role !== token.role || current.storeId !== token.storeId ||
-          (current.storeId && !current.store?.isActive) || (current.role === "DRIVER" && !current.storeId)) return null;
-        token.storeSlug=current.store?.slug??null;
+        const current = await prisma.user.findUnique({
+          where: { id: token.id },
+          select: {
+            isActive: true,
+            role: true,
+            storeId: true,
+            authVersion: true,
+            store: { select: { isActive: true, slug: true } },
+          },
+        });
+        if (
+          !current?.isActive ||
+          current.authVersion !== (token.authVersion ?? 0) ||
+          current.role !== token.role ||
+          current.storeId !== token.storeId ||
+          (current.storeId && !current.store?.isActive) ||
+          (current.role === "DRIVER" && !current.storeId)
+        )
+          return null;
+        token.storeSlug = current.store?.slug ?? null;
       }
       return token;
     },

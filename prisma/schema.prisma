@@ -154,6 +154,7 @@ model RecurringOrder {
 }
 
 model RecurringOrderSkip {
+  originalReason String?
   id               String         @id @default(cuid())
   recurringOrderId String
   recurringOrder   RecurringOrder @relation(fields: [recurringOrderId], references: [id])
@@ -172,6 +173,8 @@ model RecurringOrderSkip {
 }
 
 model Order {
+  priorDayReview Boolean @default(false)
+  legacySlot Int @default(0)
   occurrenceId String @default(dbgenerated("(gen_random_uuid())::text")) @unique
   revision Int @default(0)
   extraDelivery Boolean @default(false)
@@ -223,15 +226,21 @@ model Order {
   invoiceLineItems InvoiceLineItem[]
   notifications    Notification[]
 
-  @@unique([recurringOrderId, scheduledDate])
+  @@unique([recurringOrderId, scheduledDate, legacySlot], map: "Order_recurringOrderId_scheduledDate_key")
   @@index([storeId, scheduledDate])
   @@index([storeId, status])
   @@index([storeId, patientId])
   @@index([assignedDriverId, storeId, scheduledDate])
   @@index([isInvoiced, completedAt])
+ @@index([patientName(ops: raw("gin_trgm_ops"))],type: Gin)
+ @@index([storeId,scheduledDate,createdAt,id])
 }
 
 model Invoice {
+  previewHash String? @unique
+  finalizedAt DateTime?
+  totalCents Int?
+  adjustments InvoiceAdjustment[]
   id            String   @id @default(cuid())
   invoiceNumber String   @unique
   periodStart   DateTime
@@ -249,9 +258,11 @@ model Invoice {
   lineItems InvoiceLineItem[]
 
   @@index([storeId, driverId])
+ @@index([storeId,createdAt,id])
 }
 
 model InvoiceLineItem {
+  amountCents Int?
   id          String  @id @default(cuid())
   invoiceId   String
   invoice     Invoice @relation(fields: [invoiceId], references: [id])
@@ -312,6 +323,17 @@ model ExternalPlan {
 }
 
 model ExternalDispatch {
+  priorDayReview Boolean @default(false)
+  sendToken String?
+  leaseUntil DateTime?
+  needsReview Boolean @default(false)
+  submittedAt DateTime?
+  lastEventAt DateTime?
+  unassignedId String? @unique
+  aliases String[] @default([])
+  nextCheckAt DateTime?
+  @@index([nextCheckAt,status])
+  @@index([aliases],type: Gin)
   profileId String?
   holdState String?
   @@index([storeId,profileId,scheduledDate])
@@ -374,6 +396,8 @@ model ExternalDispatch {
   // Serves the daily fridge lookup and the same-day duplicate guard, both of
   // which filter by store + scheduled day.
   @@index([storeId, scheduledDate])
+ @@index([patientName(ops: raw("gin_trgm_ops"))],type: Gin)
+ @@index([storeId,scheduledDate,createdAt,id])
 }
 
 // Staff-authored reminder that pops up on a chosen day — "pull Ozempic from the
@@ -428,4 +452,53 @@ model DeliveryEvent {
  createdAt DateTime @default(now())
  @@unique([orderId,command])
  @@index([storeId,createdAt])
+}
+
+model SpokeInbox {
+ dispatchId String?
+ storeId String?
+ attemptAt DateTime?
+ attemptStatus String?
+ @@index([storeId,dispatchId,attemptAt])
+ fingerprint String @id
+ receivedAt DateTime @default(now())
+ payload Json
+ state String @default("PENDING")
+ nextAttemptAt DateTime @default(now())
+ processedAt DateTime?
+ attempts Int @default(0)
+ @@index([state,nextAttemptAt])
+}
+model GenerationRun {
+ id String @id @default(cuid())
+ storeId String
+ serviceDate DateTime
+ status String @default("RUNNING")
+ updatedAt DateTime @updatedAt
+ result Json?
+ @@index([storeId,serviceDate,status])
+}
+
+model InvoiceCounter {
+  prefix String @id
+  value Int
+}
+
+model InvoiceAdjustment {
+  id String @id @default(cuid())
+  requestKey String @unique
+  invoiceId String
+  invoice Invoice @relation(fields:[invoiceId],references:[id])
+  actorId String
+  amountCents Int
+  reason String
+  createdAt DateTime @default(now())
+  @@index([invoiceId,createdAt])
+}
+
+model DeliveryFeed {
+ storeId String
+ audience String
+ version BigInt
+ @@id([storeId,audience])
 }

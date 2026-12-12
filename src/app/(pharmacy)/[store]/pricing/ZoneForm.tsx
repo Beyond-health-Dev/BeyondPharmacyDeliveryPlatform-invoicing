@@ -17,7 +17,7 @@ export default function ZoneForm({ storeSlug }: { storeSlug: string }) {
     setLoading(true);
 
     const formData = new FormData(e.currentTarget);
-    const res = await fetch(`/api/${storeSlug}/zones`, {
+    try{const res = await fetch(`/api/${storeSlug}/zones`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
@@ -33,7 +33,7 @@ export default function ZoneForm({ storeSlug }: { storeSlug: string }) {
       (e.target as HTMLFormElement).reset();
       router.refresh();
     }
-    setLoading(false);
+    }catch{setError("Could not confirm the zone. Refresh and retry.")}finally{setLoading(false)}
   };
 
   return (

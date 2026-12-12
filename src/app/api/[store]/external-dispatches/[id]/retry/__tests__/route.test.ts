@@ -32,7 +32,8 @@ async function retry(id: string) {
 }
 
 beforeEach(() => {
-  vi.stubEnv("SPOKE_API_KEY", "test-key");
+  vi.useFakeTimers({toFake:["Date"]});vi.setSystemTime(new Date("2026-11-23T18:00:00Z"));
+  vi.stubEnv("SPOKE_API_KEY", "test-key");vi.stubEnv("SPOKE_PROVIDER_USER_IDS",table.ANCHOR.id);
   table.resetTable();
   mocks.resolveStore.mockResolvedValue({ ...table.STORE, isActive: true });
   mocks.auth.mockResolvedValue({ user: { id: "admin_1", role: "PHARMACY_ADMIN", storeId: table.STORE.id } });
@@ -41,6 +42,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  vi.useRealTimers();
   vi.unstubAllEnvs();
   vi.clearAllMocks();
 });

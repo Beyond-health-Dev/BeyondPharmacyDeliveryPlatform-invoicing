@@ -4,13 +4,10 @@
 // page all read holds and skips the same way. Dates are UTC midnights standing
 // for Vancouver calendar dates, so they are compared with UTC getters.
 
-/** The reason "Skip This Week" stores when staff don't give one. */
+/** Historical value used only to interpret pre-scope records. */
 export const WEEK_SKIP_REASON = "Patient picked up in-store";
 
-// A Sunday has one skip row, so a one-day hold and a week skip on the same
-// Sunday share it. The row is then stored as WEEK_OVER_DAY: a week skip that
-// keeps the one-day hold's reason, and gives the hold back when the week is
-// undone.
+// Compatibility with legacy combined rows during the upgrade.
 export const WEEK_OVER_DAY = "WEEK_OVER_DAY";
 
 export type RecurringSkipScope = "DAY" | "WEEK";
@@ -46,18 +43,18 @@ export function sameUtcDay(a: Date, b: Date) {
 /** The skip that holds this delivery day, if any. */
 export function findRecurringSkipForDate<T extends RecurringSkipCandidate>(
   skips: readonly T[],
-  deliveryDate: { dayStart: Date; weekStart: Date }
+  deliveryDate: { dayStart: Date; weekStart: Date },
 ): T | undefined {
   return skips.find((skip) =>
     recurringSkipScope(skip) === "WEEK"
       ? sameUtcDay(skip.skipDate, deliveryDate.weekStart)
-      : sameUtcDay(skip.skipDate, deliveryDate.dayStart)
+      : sameUtcDay(skip.skipDate, deliveryDate.dayStart),
   );
 }
 
 export function hasRecurringSkipForDate(
   skips: readonly RecurringSkipCandidate[],
-  deliveryDate: { dayStart: Date; weekStart: Date }
+  deliveryDate: { dayStart: Date; weekStart: Date },
 ) {
   return findRecurringSkipForDate(skips, deliveryDate) !== undefined;
 }
@@ -92,7 +89,7 @@ export function undoDayHold(row: RecurringSkipCandidate | null): "none" | "delet
 }
 
 export interface VacationHold {
-  holdReason?:string|null;
+  holdReason?: string | null;
   isOnHold: boolean;
   holdStart: Date | null;
   holdEnd: Date | null;

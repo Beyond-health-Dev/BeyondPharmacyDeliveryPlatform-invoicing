@@ -1,5 +1,8 @@
-import {isVacationHoldActive,hasRecurringSkipForDate} from "@/lib/recurringHolds";
+import { isVacationHoldActive, hasRecurringSkipForDate } from "@/lib/recurringHolds";
+import { checkStop } from "@/lib/reconcile";
+import { vancouverTodayKey } from "@/lib/vancouverDate";
 import { requireStoreAdmin } from "@/lib/storeAccess";
+import { getSpokeProviderUserIds } from "@/lib/spoke";
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/db";
 import { mayStillBeWithAnchorAfterCancel, stillWithAnchorAfterCancel } from "@/lib/externalDispatchStatus";
@@ -27,7 +30,7 @@ function cancelledMessage(dispatch: { status: string; workflowStep: string | nul
 // identity (and is now blocked by the duplicate check).
 export async function POST(
   _req: NextRequest,
-  { params }: { params: Promise<{ store: string; id: string }> }
+  { params }: { params: Promise<{ store: string; id: string }> },
 ) {
   const { store: storeSlug, id } = await params;
   const store = await resolveStore(storeSlug);
@@ -35,9 +38,9 @@ export async function POST(
     return NextResponse.json({ error: "Store not found" }, { status: 404 });
   }
 
-  const access = await requireStoreAdmin(store,403);
+  const access = await requireStoreAdmin(store, 403);
   if (access.error) return access.error;
-  const {session} = access;
+  const { session } = access;
 
   if (session.user.storeId && session.user.storeId !== store.id) {
     return NextResponse.json({ error: "Forbidden" }, { status: 403 });
@@ -54,12 +57,48 @@ export async function POST(
   if (!dispatch || dispatch.storeId !== store.id || dispatch.provider !== "SPOKE") {
     return NextResponse.json({ error: "This Anchor order wasn't found. Refresh the page." }, { status: 404 });
   }
+  if (dispatch.priorDayReview) {
+    return NextResponse.json({ error: "Prior-day review is read only." }, { status: 409 });
+  }
 
-  if(dispatch.holdState)return NextResponse.json({error:"Dispatch held. Reconcile with Anchor."},{status:409});
-  if(dispatch.profileId){
-   const profile=await prisma.recurringOrder.findFirst({where:{id:dispatch.profileId,storeId:store.id,isActive:true},include:{skips:true,deliveryZone:true}});
-   const sunday=new Date(dispatch.scheduledDate);sunday.setUTCDate(sunday.getUTCDate()-sunday.getUTCDay());
-   if(!profile||isVacationHoldActive(profile,dispatch.scheduledDate)||hasRecurringSkipForDate(profile.skips,{dayStart:dispatch.scheduledDate,weekStart:sunday})||(profile.assignedDriverId??profile.deliveryZone.defaultDriverId)!==dispatch.selectedProviderUserId)return NextResponse.json({error:"The profile changed or is held. Review Recurring."},{status:409});
+  if (
+    dispatch.needsReview ||
+    dispatch.sendToken ||
+    dispatch.status === "PENDING" ||
+    dispatch.status === "STOP_CREATED"
+  ) {
+    const verified = await checkStop(dispatch).catch(() => false);
+    return verified
+      ? NextResponse.json({ message: "Existing stop reconciled" })
+      : NextResponse.json(
+          { error: "Could not verify a unique stop. Contact Anchor before replacing it." },
+          { status: 409 },
+        );
+  }
+  if (dispatch.scheduledDate.toISOString().slice(0, 10) !== vancouverTodayKey())
+    return NextResponse.json(
+      { error: "Delivery date changed. Review before a new booking." },
+      { status: 409 },
+    );
+  if (dispatch.holdState)
+    return NextResponse.json({ error: "Dispatch held. Reconcile with Anchor." }, { status: 409 });
+  if (dispatch.profileId) {
+    const profile = await prisma.recurringOrder.findFirst({
+      where: { id: dispatch.profileId, storeId: store.id, isActive: true },
+      include: { skips: true, deliveryZone: true },
+    });
+    const sunday = new Date(dispatch.scheduledDate);
+    sunday.setUTCDate(sunday.getUTCDate() - sunday.getUTCDay());
+    if (
+      !profile ||
+      isVacationHoldActive(profile, dispatch.scheduledDate) ||
+      hasRecurringSkipForDate(profile.skips, { dayStart: dispatch.scheduledDate, weekStart: sunday }) ||
+      (profile.assignedDriverId ?? profile.deliveryZone.defaultDriverId) !== dispatch.selectedProviderUserId
+    )
+      return NextResponse.json(
+        { error: "The profile changed or is held. Review Recurring." },
+        { status: 409 },
+      );
   }
   if (dispatch.status === "CANCELLED") {
     return NextResponse.json({ error: cancelledMessage(dispatch) }, { status: 409 });
@@ -67,11 +106,19 @@ export async function POST(
 
   if (dispatch.status !== "DISPATCH_FAILED") {
     return NextResponse.json(
-      { error: "Only an order that didn't reach Anchor can be sent again. Refresh the page to see where it is." },
-      { status: 409 }
+      {
+        error:
+          "Only an order that didn't reach Anchor can be sent again. Refresh the page to see where it is.",
+      },
+      { status: 409 },
     );
   }
 
+  if (!dispatch.selectedProviderUserId || !getSpokeProviderUserIds().has(dispatch.selectedProviderUserId))
+    return NextResponse.json(
+      { error: "Anchor routing is unavailable. Verify the provider configuration." },
+      { status: 409 },
+    );
   try {
     const result = await dispatchOrderToSpoke({
       idempotencyKey: dispatch.idempotencyKey,
@@ -121,7 +168,7 @@ export async function POST(
 
     return NextResponse.json(
       { error: spokeError.message, external: true, provider: "SPOKE" },
-      { status: spokeError.statusCode }
+      { status: spokeError.statusCode },
     );
   }
 }
