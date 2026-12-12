@@ -172,7 +172,7 @@ model RecurringOrderSkip {
 }
 
 model Order {
-  occurrenceId String @default(dbgenerated("gen_random_uuid()::text")) @unique
+  occurrenceId String @default(dbgenerated("(gen_random_uuid())::text")) @unique
   revision Int @default(0)
   extraDelivery Boolean @default(false)
   requestHash String?
@@ -315,7 +315,7 @@ model ExternalDispatch {
   profileId String?
   holdState String?
   @@index([storeId,profileId,scheduledDate])
-  occurrenceId String @default(dbgenerated("gen_random_uuid()::text")) @unique
+  occurrenceId String @default(dbgenerated("(gen_random_uuid())::text")) @unique
   revision Int @default(0)
   extraDelivery Boolean @default(false)
   requestHash String?
