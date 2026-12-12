@@ -3,7 +3,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { requireStoreAdmin } from "@/lib/storeAccess";
 import { prisma } from "@/lib/db";
 import { isRecurringScheduleDue } from "@/lib/cron";
-import { isVacationHoldActive, sameUtcDay } from "@/lib/recurringHolds";
+import { isVacationHoldActive } from "@/lib/recurringHolds";
 import { holdsForCalendarDate } from "@/lib/weeklyHolds";
 import { DeliveryPersonIndex, type RecurringPersonInput } from "@/lib/recurringDuplicateGuard";
 import { resolveStore } from "@/lib/store";
@@ -74,7 +74,13 @@ export async function GET(req: NextRequest, { params }: { params: Promise<{ stor
     where: { storeId: store.id, isActive: true },
     include: {
       assignedDriver: { select: { name: true } },
-      deliveryZone: { select: { name: true, price: true } },
+      deliveryZone: {
+        select: {
+          name: true,
+          price: true,
+          defaultDriver: { select: { id: true, name: true, storeId: true, isActive: true, role: true } },
+        },
+      },
       skips: {
         where: {
           skipDate: { gte: skipRangeStart, lt: end },
@@ -87,6 +93,7 @@ export async function GET(req: NextRequest, { params }: { params: Promise<{ stor
         select: {
           id: true,
           scheduledDate: true,
+          held: true,
           status: true,
           assignedDriverId: true,
           assignedDriver: { select: { name: true } },
@@ -107,12 +114,18 @@ export async function GET(req: NextRequest, { params }: { params: Promise<{ stor
       scheduledDate: true,
       status: true,
       holdState: true,
+      needsReview: true,
       selectedProviderUserId: true,
       selectedProviderUser: { select: { name: true } },
     },
   });
   const byDay = new Map(external.map((d) => [d.profileId + ":" + dateKey(d.scheduledDate), d]));
+  const ordersByDay = new Map(
+    recurringOrders.flatMap((r) => r.orders.map((o) => [r.id + ":" + dateKey(o.scheduledDate), o] as const)),
+  );
   const candidates: Array<{
+    generatedOnly: boolean;
+    actual: boolean;
     recurring: (typeof recurringOrders)[number];
     day: Date;
     weekStart: Date;
@@ -122,15 +135,22 @@ export async function GET(req: NextRequest, { params }: { params: Promise<{ stor
   }> = [];
   for (const recurring of recurringOrders) {
     const activeDays = parseActiveDays(recurring.activeDays);
-    if (!activeDays) continue;
-
     for (let day = start; day < end; day = addDays(day, 1)) {
-      if (!activeDays.includes(day.getUTCDay())) continue;
-
       const weekStart = utcWeekStart(day);
-      if (!isRecurringScheduleDue(recurring, { weekStart })) continue;
-
+      const planned =
+        activeDays?.includes(day.getUTCDay()) && isRecurringScheduleDue(recurring, { weekStart });
+      const key = recurring.id + ":" + dateKey(day);
+      const order = ordersByDay.get(key);
+      const sent = byDay.get(key);
+      // An edit to next week's plan must not hide an existing handoff.
+      const actual = !!(
+        (order && order.status !== "CANCELLED") ||
+        (sent && (sent.status !== "CANCELLED" || sent.holdState || sent.needsReview))
+      );
+      if (!planned && !actual) continue;
       candidates.push({
+        actual,
+        generatedOnly: !planned,
         recurring,
         day,
         weekStart,
@@ -157,9 +177,14 @@ export async function GET(req: NextRequest, { params }: { params: Promise<{ stor
   // candidates instead of every instance seen.
   const seenByDate = new DeliveryPersonIndex();
   const shown = new Set<(typeof candidates)[number]>();
+  for (const c of candidates) {
+    if (!c.actual) continue;
+    seenByDate.add(c.instanceDate, c.person);
+    shown.add(c);
+  }
   for (const vacationPass of [false, true]) {
     for (const candidate of candidates) {
-      if (candidate.onVacation !== vacationPass) continue;
+      if (candidate.actual || candidate.onVacation !== vacationPass) continue;
       if (seenByDate.find(candidate.instanceDate, candidate.person)) continue;
       seenByDate.add(candidate.instanceDate, candidate.person);
       shown.add(candidate);
@@ -168,13 +193,27 @@ export async function GET(req: NextRequest, { params }: { params: Promise<{ stor
 
   const instances = candidates
     .filter((candidate) => shown.has(candidate))
-    .map(({ recurring, day, weekStart, instanceDate }) => {
+    .map(({ recurring, day, weekStart, instanceDate, generatedOnly }) => {
       const holdDetails = holdsForCalendarDate(recurring.skips, recurring, day, weekStart);
       const hold = holdDetails[0];
       const newest = byDay.get(recurring.id + ":" + instanceDate);
-      const order = recurring.orders.find((candidate) => sameUtcDay(candidate.scheduledDate, day));
-      const dispatch = newest?.status === "CANCELLED" && order ? undefined : newest;
+      const order = ordersByDay.get(recurring.id + ":" + instanceDate);
+      const dispatch =
+        newest?.status === "CANCELLED" && !newest.needsReview && !newest.holdState && order
+          ? undefined
+          : newest;
+      const zoneDriver = recurring.deliveryZone.defaultDriver;
+      const fallback =
+        zoneDriver?.isActive && zoneDriver.storeId === store.id && zoneDriver.role === "DRIVER"
+          ? zoneDriver
+          : null;
+      const plannedDriverName = recurring.assignedDriver?.name ?? fallback?.name ?? null;
       return {
+        generatedOnly,
+        custodyPending:
+          !!dispatch?.holdState ||
+          !!(order?.held && ["PICKED_UP", "IN_TRANSIT", "FAILED"].includes(order.status)),
+        needsReview: dispatch?.needsReview ?? false,
         id: `${recurring.id}:${instanceDate}`,
         recurringOrderId: recurring.id,
         date: instanceDate,
@@ -184,17 +223,17 @@ export async function GET(req: NextRequest, { params }: { params: Promise<{ stor
         deliveryCity: recurring.deliveryCity,
         zoneName: recurring.deliveryZone.name,
         zonePrice: recurring.deliveryZone.price,
-        plannedDriverName: recurring.assignedDriver?.name ?? null,
+        plannedDriverName: generatedOnly ? null : plannedDriverName,
         assignedDriverName: dispatch
           ? (dispatch.selectedProviderUser?.name ?? "Anchor")
           : order
             ? (order.assignedDriver?.name ?? null)
-            : (recurring.assignedDriver?.name ?? null),
+            : plannedDriverName,
         assignedDriverId: dispatch
           ? dispatch.selectedProviderUserId
           : order
             ? order.assignedDriverId
-            : recurring.assignedDriverId,
+            : (recurring.assignedDriverId ?? fallback?.id ?? null),
         recurrenceIntervalWeeks: recurring.recurrenceIntervalWeeks,
         isHeld: !!hold,
         holdType: hold?.type ?? null,

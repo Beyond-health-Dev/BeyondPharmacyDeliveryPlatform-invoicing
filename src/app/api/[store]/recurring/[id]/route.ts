@@ -47,7 +47,9 @@ export async function PATCH(
     return NextResponse.json({ error: "Recurring order not found" }, { status: 404 });
   }
 
-  const body = await req.json();
+  const body = await req.json().catch(() => null);
+  if (!body || typeof body !== "object" || Array.isArray(body))
+    return NextResponse.json({ error: "Invalid profile update" }, { status: 400 });
 
   const updateData: Record<string, unknown> = {};
 
@@ -226,37 +228,54 @@ export async function PATCH(
       // the 6 AM run keeps the OLD driver all day and never appears on the newly
       // assigned driver's app — the change would only apply from tomorrow.
       let reassignedOrders = 0;
-      if ("assignedDriverId" in body) {
+      let routingWarning: string | undefined;
+      if ("assignedDriverId" in body && updated.isActive && body.isOnHold !== true) {
         const newDriverId = normalizeOptionalId(body.assignedDriverId);
-        if (isSelectedSpokeProvider(newDriverId)) {
-          // Profile now routes to Spoke from the next generation. Existing in-house
-          // orders keep their current driver — converting them into a Spoke handoff
-          // is an explicit action (cancel + re-enter), not a PATCH side effect.
-        } else {
-          // Resolve the effective driver the same way generation does:
-          // profile driver, else the zone's default driver, else unassigned.
-          let effectiveDriverId = newDriverId;
-          if (!effectiveDriverId) {
-            const zone = await tx.deliveryZone.findUnique({
-              // The zone sent in this same request wins over the stored one.
-              where: { id: (updateData.deliveryZoneId as string | undefined) ?? existing.deliveryZoneId },
-              select: {
-                defaultDriver: {
-                  select: { id: true, role: true, isActive: true, storeId: true },
-                },
-              },
-            });
-            const zoneDefault = zone?.defaultDriver;
-            effectiveDriverId =
-              zoneDefault &&
-              zoneDefault.role === "DRIVER" &&
-              zoneDefault.isActive &&
-              zoneDefault.storeId === store.id &&
-              !isSelectedSpokeProvider(zoneDefault.id)
-                ? zoneDefault.id
-                : null;
-          }
-
+        const zone = await tx.deliveryZone.findFirst({
+          where: { id: updated.deliveryZoneId, storeId: store.id, isActive: true },
+          select: {
+            defaultDriver: {
+              select: { id: true, role: true, isActive: true, storeId: true, provider: true },
+            },
+          },
+        });
+        if (!zone) throw new PendingCustody("Choose an active delivery zone.");
+        const zoneDefault = zone.defaultDriver;
+        const effectiveDriverId =
+          newDriverId ??
+          (zoneDefault?.role === "DRIVER" && zoneDefault.isActive && zoneDefault.storeId === store.id
+            ? zoneDefault.id
+            : null);
+        const viaAnchor = isSelectedSpokeProvider(effectiveDriverId);
+        if (!newDriverId && zoneDefault?.provider === "SPOKE" && !viaAnchor)
+          throw new PendingCustody("Check Anchor routing before changing this assignment.");
+        const fromToday = { gte: getVancouverDeliveryDateInfo().dayStart };
+        const retained = await tx.order.count({
+          where: {
+            storeId: store.id,
+            recurringOrderId: id,
+            scheduledDate: fromToday,
+            status: {
+              in: viaAnchor
+                ? ["PENDING", "ASSIGNED", "PICKED_UP", "IN_TRANSIT", "FAILED"]
+                : ["PICKED_UP", "IN_TRANSIT", "FAILED"],
+            },
+          },
+        });
+        const sent = await tx.externalDispatch.count({
+          where: {
+            storeId: store.id,
+            profileId: id,
+            scheduledDate: fromToday,
+            status: { notIn: ["CANCELLED", "DELIVERED"] },
+          },
+        });
+        if (sent + retained)
+          routingWarning =
+            "Existing deliveries kept their current driver or Anchor assignment (" +
+            (sent + retained) +
+            "). Check Orders before arranging a replacement.";
+        if (!viaAnchor) {
           // Only orders still in the pharmacy's hands move; anything picked up,
           // in transit, or settled is deliberately left with its current driver.
           const synced = await tx.order.updateMany({
@@ -289,10 +308,33 @@ export async function PATCH(
         pending = await pauseWork(tx, id, store.id, getVancouverDeliveryDateInfo().dayStart);
       if (body.isOnHold === false && locked.isOnHold)
         outcome = await restoreToday(tx, id, store.id, body.confirmTarget);
-      return { ...updated, reassignedOrders, pending, outcome };
+      else if (body.isActive === true && !locked.isActive) {
+        // Only restore work cancelled during deactivation. Merely enabling a
+        // template must not initiate an unrelated, same-day courier booking.
+        const scheduledDate = getVancouverDeliveryDateInfo().dayStart;
+        const paused =
+          (await tx.order.findFirst({
+            where: { storeId: store.id, recurringOrderId: id, scheduledDate, held: true },
+            select: { id: true },
+          })) ??
+          (await tx.externalDispatch.findFirst({
+            where: {
+              storeId: store.id,
+              profileId: id,
+              scheduledDate,
+              OR: [{ holdState: { not: null } }, { workflowStep: "HOLD_WITHDRAWN" }],
+            },
+            select: { id: true },
+          }));
+        if (paused) outcome = await restoreToday(tx, id, store.id, body.confirmTarget);
+      }
+      return { ...updated, reassignedOrders, pending, outcome, routingWarning };
     });
     if (!change) return NextResponse.json({ error: "Profile changed. Refresh to review." }, { status: 409 });
-    return NextResponse.json({ ...change, warning: await finishRestore(change.outcome, id, store.id) });
+    return NextResponse.json({
+      ...change,
+      warning: (await finishRestore(change.outcome, id, store.id)) ?? change.routingWarning,
+    });
   } catch (e) {
     if (e instanceof PendingCustody) return NextResponse.json({ error: e.message }, { status: 409 });
     if (e instanceof Confirmation) return NextResponse.json({ confirmTarget: e.message }, { status: 409 });

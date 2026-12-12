@@ -9,7 +9,9 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock("@/lib/auth", () => ({ auth: mocks.auth }));
 vi.mock("@/lib/store", () => ({ resolveStore: mocks.resolveStore }));
-vi.mock("@/lib/db", () => ({ prisma: {externalDispatch:{findMany:async()=>[]}, recurringOrder: { findMany: mocks.findMany } } }));
+vi.mock("@/lib/db", () => ({
+  prisma: { externalDispatch: { findMany: async () => [] }, recurringOrder: { findMany: mocks.findMany } },
+}));
 
 import { GET } from "../route";
 
@@ -45,7 +47,7 @@ function profile(id: string, extra: Record<string, unknown> = {}) {
 function calendar() {
   return GET(
     new NextRequest("http://localhost/api/surrey/recurring/calendar?start=2026-10-18&end=2026-10-25"),
-    { params: Promise.resolve({ store: "surrey" }) }
+    { params: Promise.resolve({ store: "surrey" }) },
   );
 }
 
@@ -57,7 +59,7 @@ async function holds() {
     instances.map((i: { recurringOrderId: string; date: string; holdType: string | null }) => [
       `${i.recurringOrderId} ${i.date}`,
       i.holdType,
-    ])
+    ]),
   );
 }
 
@@ -69,21 +71,77 @@ describe("GET /api/[store]/recurring/calendar", () => {
   });
 
   it("returns the recorded patient and all applicable reasons inside the requested store and week", async () => {
-    mocks.findMany.mockResolvedValue([profile("linked", {
-      patientId: "patient-1", activeDays: "[3]", isOnHold: true,
-      skips: [{ skipDate: date("2026-10-21"), scope: "DAY", reason: "Staff note" }],
-    })]);
+    mocks.findMany.mockResolvedValue([
+      profile("linked", {
+        patientId: "patient-1",
+        activeDays: "[3]",
+        isOnHold: true,
+        skips: [{ skipDate: date("2026-10-21"), scope: "DAY", reason: "Staff note" }],
+      }),
+    ]);
     const response = await calendar();
     expect(response.headers.get("Cache-Control")).toContain("no-store");
-    expect(mocks.findMany).toHaveBeenCalledWith(expect.objectContaining({ where: { storeId: store.id, isActive: true } }));
-    expect((await response.json()).instances).toEqual([expect.objectContaining({
-      patientId: "patient-1", date: "2026-10-21", holdDetails: [
-        { type: "INSTANCE", reason: "Staff note" }, { type: "TEMPLATE", reason: null },
-      ],
-    })]);
+    expect(mocks.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({ where: { storeId: store.id, isActive: true } }),
+    );
+    expect((await response.json()).instances).toEqual([
+      expect.objectContaining({
+        patientId: "patient-1",
+        date: "2026-10-21",
+        holdDetails: [
+          { type: "INSTANCE", reason: "Staff note" },
+          { type: "TEMPLATE", reason: null },
+        ],
+      }),
+    ]);
   });
+  it("uses the planned zone default until a generated assignment exists", async () => {
+    const zone = {
+      name: "Surrey",
+      price: 6,
+      defaultDriver: {
+        id: "default",
+        name: "Zone Driver",
+        storeId: store.id,
+        isActive: true,
+        role: "DRIVER",
+      },
+    };
+    const orders = [
+      {
+        id: "order",
+        assignedDriverId: "actual",
+        assignedDriver: { name: "Assigned Driver" },
+        status: "PICKED_UP",
+        held: true,
+        scheduledDate: date("2026-10-19"),
+      },
+    ];
+    mocks.findMany.mockResolvedValue([profile("route", { deliveryZone: zone, orders, activeDays: "[0]" })]);
+    const { instances } = await (await calendar()).json();
+    expect(instances).toEqual([
+      expect.objectContaining({
+        date: "2026-10-18",
+        assignedDriverId: "default",
+        plannedDriverName: "Zone Driver",
+        generatedOnly: false,
+      }),
+      expect.objectContaining({
+        date: "2026-10-19",
+        assignedDriverId: "actual",
+        assignedDriverName: "Assigned Driver",
+        generatedOnly: true,
+        custodyPending: true,
+      }),
+    ]);
+  });
+
   it("checks pharmacy access before querying patient holds", async () => {
-    for (const user of [null, { role: "DRIVER", storeId: store.id }, { role: "PHARMACY_ADMIN", storeId: "other-store" }]) {
+    for (const user of [
+      null,
+      { role: "DRIVER", storeId: store.id },
+      { role: "PHARMACY_ADMIN", storeId: "other-store" },
+    ]) {
       mocks.auth.mockResolvedValue(user && { user });
       expect((await calendar()).status).toBe(401);
     }
@@ -93,7 +151,9 @@ describe("GET /api/[store]/recurring/calendar", () => {
   it("tells one-day holds, week skips and vacation holds apart", async () => {
     mocks.findMany.mockResolvedValue([
       profile("sunday", { skips: [{ skipDate: date("2026-10-18"), scope: "DAY", reason: "In hospital" }] }),
-      profile("week", { skips: [{ skipDate: date("2026-10-18"), scope: "WEEK", reason: "Patient picked up in-store" }] }),
+      profile("week", {
+        skips: [{ skipDate: date("2026-10-18"), scope: "WEEK", reason: "Patient picked up in-store" }],
+      }),
       profile("vacation", { isOnHold: true, holdStart: date("2026-10-20"), holdEnd: date("2026-10-30") }),
     ]);
     expect(await holds()).toEqual({
@@ -111,21 +171,41 @@ describe("GET /api/[store]/recurring/calendar", () => {
   // Duplicate profiles are removed in the order generator's order (cron.ts):
   // vacations first, then duplicates, then day and week skips.
   describe("duplicate profiles for one patient", () => {
-    const samePatient = { patientId: "patient-1", patientName: "Sample Patient", deliveryAddress: "1 Sample Rd", activeDays: "[3]" };
+    const samePatient = {
+      patientId: "patient-1",
+      patientName: "Sample Patient",
+      deliveryAddress: "1 Sample Rd",
+      activeDays: "[3]",
+    };
 
     it("shows the newer profile's delivery when the older one is on vacation, as it still goes out", async () => {
       mocks.findMany.mockResolvedValue([
-        profile("older", { ...samePatient, isOnHold: true, holdStart: date("2026-10-20"), holdEnd: date("2026-10-30") }),
+        profile("older", {
+          ...samePatient,
+          isOnHold: true,
+          holdStart: date("2026-10-20"),
+          holdEnd: date("2026-10-30"),
+        }),
         profile("newer", samePatient),
       ]);
       const { instances } = await (await calendar()).json();
       expect(instances).toEqual([
-        expect.objectContaining({ recurringOrderId: "newer", date: "2026-10-21", isHeld: false, holdDetails: [] }),
+        expect.objectContaining({
+          recurringOrderId: "newer",
+          date: "2026-10-21",
+          isHeld: false,
+          holdDetails: [],
+        }),
       ]);
     });
 
     it("shows one vacation hold when every profile for the patient is away", async () => {
-      const away = { ...samePatient, isOnHold: true, holdStart: date("2026-10-20"), holdEnd: date("2026-10-30") };
+      const away = {
+        ...samePatient,
+        isOnHold: true,
+        holdStart: date("2026-10-20"),
+        holdEnd: date("2026-10-30"),
+      };
       mocks.findMany.mockResolvedValue([profile("older", away), profile("newer", away)]);
       expect(await holds()).toEqual({ "older 2026-10-21": "TEMPLATE" });
     });

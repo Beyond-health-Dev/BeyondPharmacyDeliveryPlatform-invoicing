@@ -44,6 +44,9 @@ interface CalendarInstance extends WeeklyHoldInstance {
   skipDate: string | null;
   generatedOrderStatus: string | null;
   plannedDriverName?: string | null;
+  generatedOnly?: boolean;
+  custodyPending?: boolean;
+  needsReview?: boolean;
 }
 
 interface CalendarResponse {
@@ -90,6 +93,8 @@ function getCalendarRange(week: Date) {
 }
 
 function holdLabel(instance: CalendarInstance) {
+  if (instance.custodyPending) return "Return pending";
+  if (instance.needsReview) return "Check Activity";
   if (!instance.isHeld) return null;
   if (instance.holdType === "TEMPLATE") return "Vacation hold";
   if (instance.holdType === "WEEK") return "Skipped this week";
@@ -448,7 +453,7 @@ export default function RecurringCalendar({
               {dayInstances.length > 0 && (
                 <ul className={styles.entries} role="list">
                   {dayInstances.map((instance) => {
-                    const hold = holdLabel(instance);
+                    const hold = holdLabel(instance) ?? (instance.generatedOnly ? "Existing order" : null);
                     const details = [instance.deliveryCity, instance.assignedDriverName ?? "Unassigned"]
                       .filter(Boolean)
                       .join(" · ");
@@ -521,12 +526,28 @@ export default function RecurringCalendar({
               />
               <QuickViewRow label="Zone" value={selectedInstance.zoneName} />
               <QuickViewRow label="Driver" value={selectedInstance.assignedDriverName ?? "Unassigned"} />
-              <QuickViewRow label="Status" value={holdLabel(selectedInstance) ?? "Scheduled"} />
+              <QuickViewRow
+                label="Status"
+                value={
+                  holdLabel(selectedInstance) ??
+                  selectedInstance.generatedOrderStatus?.replaceAll("_", " ") ??
+                  "Scheduled"
+                }
+              />
+              {selectedInstance.generatedOnly && (
+                <p className="text-sm">
+                  This order was created before the schedule changed. Check Orders before making another
+                  booking.
+                </p>
+              )}
+              {selectedInstance.custodyPending && (
+                <p className="text-sm">Confirm the return or withdrawal in Activity before resuming.</p>
+              )}
               {selectedInstance.plannedDriverName &&
                 selectedInstance.plannedDriverName !== selectedInstance.assignedDriverName && (
                   <QuickViewRow label="Planned driver" value={selectedInstance.plannedDriverName} />
                 )}
-              {selectedInstance.generatedOrderStatus && (
+              {selectedInstance.generatedOrderStatus && holdLabel(selectedInstance) && (
                 <QuickViewRow
                   label="Generated order"
                   value={selectedInstance.generatedOrderStatus.replaceAll("_", " ")}

@@ -236,6 +236,25 @@ async function main() {
   await Promise.all([hold(false, { skipDate: dateKey, reason: "Away" }), hold(false, { scope: "WEEK" })]);
   assert.equal((await heldOrder()).held, true, "C04");
   assert.equal((await heldOrder()).status, "CANCELLED");
+  const calendarToday = async () => {
+    const end = require("../src/lib/vancouverDate.ts").addDaysToDateKey(dateKey, 1);
+    const rows = await req(
+      "recurring/calendar",
+      "GET",
+      undefined,
+      undefined,
+      "surrey",
+      "?start=" + dateKey + "&end=" + end,
+    );
+    assert.equal(rows.code, 200);
+    return rows.data.instances.find((row) => row.recurringOrderId === rec.id);
+  };
+  const skippedCalendar = await calendarToday();
+  assert.equal(skippedCalendar.isHeld, true);
+  assert.equal(skippedCalendar.holdDetails.length, 2);
+  const csvToday = async () =>
+    (await req("recurring/export", "GET", undefined, undefined, "surrey", "?date=" + dateKey)).data;
+  assert.equal((await csvToday()).includes(rec.patientName), false, "H24 held patient omitted from export");
   await hold(true, { skipDate: dateKey });
   await hold(true, { skipDate: dateKey });
   assert.equal(await db.recurringOrderSkip.count({ where: { recurringOrderId: rec.id } }), 1, "H23");
@@ -738,6 +757,37 @@ async function main() {
   });
   await sweep(later);
   assert.ok((await db.notification.findUniqueOrThrow({ where: key })).resolvedAt, "Close resolved incident");
+  const editProfile = (body) => req("recurring/[id]", "PATCH", body, rec.id);
+  assert.ok((await csvToday()).includes(rec.patientName), "H24 resumed profile back on export");
+  const nextDay = (dayOfWeek + 1) % 7;
+  assert.equal((await editProfile({ activeDays: [nextDay] })).code, 200);
+  const offPlan = await calendarToday();
+  assert.ok(
+    offPlan.generatedOnly && offPlan.assignedDriverId === driver.id,
+    "H30 an existing stop survives a schedule edit",
+  );
+  assert.equal((await editProfile({ activeDays: [dayOfWeek] })).code, 200);
+  await db.deliveryZone.update({ where: { id: "zS" }, data: { defaultDriverId: "anchor" } });
+  const changeDefault = await editProfile({ assignedDriverId: null });
+  assert.equal(changeDefault.code, 200);
+  assert.ok(changeDefault.data.warning, "H30 warn about retained work");
+  const keptStop = await calendarToday();
+  assert.equal(
+    keptStop.assignedDriverId,
+    driver.id,
+    "Do not unassign an in-house stop when the default is Anchor",
+  );
+  assert.equal(keptStop.plannedDriverName, "anchor");
+  await db.deliveryZone.update({ where: { id: "zS" }, data: { defaultDriverId: null } });
+  assert.equal((await editProfile({ assignedDriverId: driver.id })).code, 200);
+  assert.equal((await editProfile({ isActive: false })).code, 200);
+  assert.equal((await heldOrder()).status, "CANCELLED");
+  const approval = await editProfile({ isActive: true });
+  assert.equal(approval.code, 409);
+  assert.ok(approval.data.confirmTarget.includes(driver.name));
+  assert.equal((await db.recurringOrder.findUniqueOrThrow({ where: { id: rec.id } })).isActive, false);
+  assert.equal((await editProfile({ isActive: true, confirmTarget: approval.data.confirmTarget })).code, 200);
+  assert.equal((await heldOrder()).status, "ASSIGNED", "H05 reactivation restores only after confirmation");
   // CHECKS
   console.log("PostgreSQL route checks passed");
 }
