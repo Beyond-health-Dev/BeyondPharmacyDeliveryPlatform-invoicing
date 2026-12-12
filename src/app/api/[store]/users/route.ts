@@ -4,10 +4,7 @@ import { prisma } from "@/lib/db";
 import { resolveStore } from "@/lib/store";
 import bcrypt from "bcryptjs";
 
-export async function DELETE(
-  req: NextRequest,
-  { params }: { params: Promise<{ store: string }> }
-) {
+export async function DELETE(req: NextRequest, { params }: { params: Promise<{ store: string }> }) {
   const { store: storeSlug } = await params;
   const store = await resolveStore(storeSlug);
   if (!store) {
@@ -16,7 +13,7 @@ export async function DELETE(
 
   const access = await requireStoreAdmin(store);
   if (access.error) return access.error;
-  const {session} = access;
+  const { session } = access;
 
   const { userId } = await req.json();
   if (!userId) {
@@ -44,7 +41,32 @@ export async function DELETE(
   }
 
   // Soft-delete: deactivate driver and clean up references
-  await prisma.$transaction(async (tx) => {
+  const deactivated = await prisma.$transaction(async (tx) => {
+    await tx.$queryRawUnsafe('SELECT id FROM "User" WHERE id=$1 FOR UPDATE', userId);
+    const open = await tx.order.count({
+      where: {
+        storeId: store.id,
+        assignedDriverId: userId,
+        status: { in: ["ASSIGNED", "PENDING", "PICKED_UP", "IN_TRANSIT"] },
+      },
+    });
+    const courierWork = await tx.externalDispatch.count({
+      where: {
+        storeId: store.id,
+        selectedProviderUserId: userId,
+        OR: [
+          { status: { notIn: ["CANCELLED", "DELIVERED"] } },
+          { needsReview: true },
+          { holdState: { not: null } },
+        ],
+      },
+    });
+    if (open + courierWork) return open + courierWork;
+    await tx.recurringOrder.updateMany({
+      where: { storeId: store.id, assignedDriverId: userId },
+      data: { assignedDriverId: null },
+    });
+
     await tx.user.update({
       where: { id: userId },
       data: { isActive: false },
@@ -65,15 +87,18 @@ export async function DELETE(
       },
       data: { assignedDriverId: null, status: "PENDING" },
     });
+    return 0;
   });
+  if (deactivated)
+    return NextResponse.json(
+      { error: "Resolve or transfer " + deactivated + " open deliveries first." },
+      { status: 409 },
+    );
 
   return NextResponse.json({ message: "Driver account deactivated" });
 }
 
-export async function PATCH(
-  req: NextRequest,
-  { params }: { params: Promise<{ store: string }> }
-) {
+export async function PATCH(req: NextRequest, { params }: { params: Promise<{ store: string }> }) {
   const { store: storeSlug } = await params;
   const store = await resolveStore(storeSlug);
   if (!store) {
@@ -82,7 +107,6 @@ export async function PATCH(
 
   const access = await requireStoreAdmin(store);
   if (access.error) return access.error;
-
 
   const { userId, password } = await req.json();
 
@@ -104,7 +128,10 @@ export async function PATCH(
   }
 
   // For drivers, verify they belong to this store
-  if (user.storeId !== store.id && !(user.role==="PHARMACY_ADMIN" && !user.storeId && !access.session.user.storeId)) {
+  if (
+    user.storeId !== store.id &&
+    !(user.role === "PHARMACY_ADMIN" && !user.storeId && !access.session.user.storeId)
+  ) {
     return NextResponse.json({ error: "User not found in this store" }, { status: 404 });
   }
 
@@ -118,10 +145,7 @@ export async function PATCH(
   return NextResponse.json({ message: "Password updated successfully" });
 }
 
-export async function POST(
-  req: NextRequest,
-  { params }: { params: Promise<{ store: string }> }
-) {
+export async function POST(req: NextRequest, { params }: { params: Promise<{ store: string }> }) {
   const { store: storeSlug } = await params;
   const store = await resolveStore(storeSlug);
   if (!store) {
@@ -131,11 +155,11 @@ export async function POST(
   const access = await requireStoreAdmin(store);
   if (access.error) return access.error;
 
-
   const { name, email, password, role, phone, globalAdmin } = await req.json();
 
-  if (globalAdmin && (access.session.user.storeId || role!=="PHARMACY_ADMIN")) return NextResponse.json({error:"Global admin required"},{status:403});
-  if (!name || !email || !password || !["DRIVER","PHARMACY_ADMIN"].includes(role)) {
+  if (globalAdmin && (access.session.user.storeId || role !== "PHARMACY_ADMIN"))
+    return NextResponse.json({ error: "Global admin required" }, { status: 403 });
+  if (!name || !email || !password || !["DRIVER", "PHARMACY_ADMIN"].includes(role)) {
     return NextResponse.json({ error: "All fields required" }, { status: 400 });
   }
 
@@ -153,12 +177,12 @@ export async function POST(
       passwordHash,
       role,
       phone: phone || null,
-      storeId: globalAdmin===true ? null : store.id,
+      storeId: globalAdmin === true ? null : store.id,
     },
   });
 
   return NextResponse.json(
     { id: user.id, name: user.name, email: user.email, role: user.role },
-    { status: 201 }
+    { status: 201 },
   );
 }

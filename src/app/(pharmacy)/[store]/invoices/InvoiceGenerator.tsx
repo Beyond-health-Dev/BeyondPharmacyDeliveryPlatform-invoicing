@@ -1,6 +1,6 @@
 "use client";
 
-import { useId, useState } from "react";
+import { useId, useState,useRef } from "react";
 import { useRouter } from "next/navigation";
 import {
   card,
@@ -22,12 +22,13 @@ interface Driver {
 }
 
 interface PreviewData {
+  digest:string;
   orders: {
     id: string;
     patientName: string;
     address: string;
     zone: string;
-    price: number;
+    price: number;status:string;
     date: string;
   }[];
   total: number;
@@ -41,6 +42,7 @@ export default function InvoiceGenerator({
   storeSlug: string;
   drivers: Driver[];
 }) {
+  const request=useRef(0);
   const router = useRouter();
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
@@ -67,7 +69,8 @@ export default function InvoiceGenerator({
     setLoading(true);
     setPreview(null);
 
-    const qs = new URLSearchParams({
+    const key=++request.current;
+    try{const qs = new URLSearchParams({
       start: periodStart,
       end: periodEnd,
       driverId: driverQueryValue,
@@ -78,20 +81,20 @@ export default function InvoiceGenerator({
       setError("Failed to load preview");
     } else {
       const data = await res.json();
-      setPreview({ ...data, driverName: resolvedDriverName });
+      if(key===request.current)setPreview({ ...data, driverName: resolvedDriverName });
     }
-    setLoading(false);
+    }catch{setError("Preview unavailable. Try again.")}finally{setLoading(false)}
   };
 
   const generateInvoice = async () => {
     if (!preview || !selectedDriver) return;
     setLoading(true);
 
-    const res = await fetch(`/api/${storeSlug}/invoices`, {
+    try{const res = await fetch(`/api/${storeSlug}/invoices`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
-        periodStart,
+        digest:preview.digest,periodStart,
         periodEnd,
         driverId: driverQueryValue,
       }),
@@ -99,12 +102,13 @@ export default function InvoiceGenerator({
 
     if (!res.ok) {
       const body = await res.json().catch(() => ({}));
+      if(res.status===409)setPreview(null);
       setError(body?.error || "Failed to generate invoice");
     } else {
       setPreview(null);
       router.refresh();
     }
-    setLoading(false);
+    }catch{setError("Check Generated Invoices before trying again.")}finally{setLoading(false)}
   };
 
   const fieldId = useId();
@@ -121,11 +125,11 @@ export default function InvoiceGenerator({
           <select
             id={`${fieldId}-driver`}
             aria-describedby={`${fieldId}-driver-hint`}
-            required
+            disabled={loading} required
             value={selectedDriver}
             onChange={(e) => {
               setSelectedDriver(e.target.value);
-              setPreview(null);
+              request.current++;setPreview(null);
             }}
             className={input}
           >
@@ -146,11 +150,11 @@ export default function InvoiceGenerator({
           <input
             id={`${fieldId}-start`}
             type="date"
-            required
+            disabled={loading} required
             value={periodStart}
             onChange={(e) => {
               setPeriodStart(e.target.value);
-              setPreview(null);
+              request.current++;setPreview(null);
             }}
             className={input}
           />
@@ -160,11 +164,11 @@ export default function InvoiceGenerator({
           <input
             id={`${fieldId}-end`}
             type="date"
-            required
+            disabled={loading} required
             value={periodEnd}
             onChange={(e) => {
               setPeriodEnd(e.target.value);
-              setPreview(null);
+              request.current++;setPreview(null);
             }}
             className={input}
           />
@@ -202,10 +206,11 @@ export default function InvoiceGenerator({
           <div className="mt-2 max-h-40 overflow-y-auto space-y-1">
             {preview.orders.map((o) => (
               <div key={o.id} className="text-xs text-muted tabular-nums">
-                {o.date} — {o.patientName} — {o.zone} — ${o.price.toFixed(2)}
+                {o.status==="FAILED"?"Attempted · ":""}{o.date} — {o.patientName} — {o.zone} — ${o.price.toFixed(2)}
               </div>
             ))}
           </div>
+          <p className="text-sm mt-3">Generation finalizes the invoice. Failed attempts are billed here. Driver earnings count successful deliveries only.</p>
           <button
             onClick={generateInvoice}
             disabled={loading || preview.orders.length === 0}

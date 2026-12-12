@@ -15,12 +15,12 @@ import { BANNER_CLASSES } from "@/lib/statusTheme";
 const errorBanner = cn("px-3 py-2 rounded-row text-sm", BANNER_CLASSES.error);
 
 export default function DeliveryForm({
-  orderId,
+  orderId,revision,
   currentStatus,
   attemptCount,
   storeSlug,
 }: {
-  orderId: string;
+  orderId: string;revision:number;
   currentStatus: string;
   attemptCount: number;
   storeSlug: string;
@@ -40,7 +40,7 @@ export default function DeliveryForm({
       const res = await fetch(`/api/${storeSlug}/orders/${orderId}`, {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ status, ...extra }),
+        body: JSON.stringify({ status,revision,notes,...extra }),
       });
       if (!res.ok) {
         const data = await res.json().catch(() => null);
