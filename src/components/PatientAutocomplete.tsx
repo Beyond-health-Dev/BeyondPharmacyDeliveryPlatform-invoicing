@@ -12,14 +12,8 @@ interface Props {
   onFreeTextChange: (name: string) => void;
 }
 
-function PatientAutocompleteInner({
-  storeSlug,
-  selected,
-  onSelect,
-  onClear,
-  onFreeTextChange,
-}: Props) {
-  const { query, setQuery, results, loading, selectPatient,clearPatient } = usePatientSearch(storeSlug);
+function PatientAutocompleteInner({ storeSlug, selected, onSelect, onClear, onFreeTextChange }: Props) {
+  const { query, setQuery, results, loading, selectPatient, clearPatient } = usePatientSearch(storeSlug);
   const [dismissed, setDismissed] = useState(false);
   const [activeIndex, setActiveIndex] = useState(-1);
   const wrapRef = useRef<HTMLDivElement>(null);
@@ -99,7 +93,9 @@ function PatientAutocompleteInner({
         }
       }}
     >
-      <label htmlFor={inputId} className={label}>Patient name *</label>
+      <label htmlFor={inputId} className={label}>
+        Patient name *
+      </label>
       <div className="flex">
         <input
           id={inputId}
@@ -119,20 +115,23 @@ function PatientAutocompleteInner({
           className={cn(input, selected && inputReadOnly)}
         />
         {selected && (
-          <button
-            type="button"
-            onClick={handleClear}
-            className={cn(textLink, "ml-2 px-3 py-2 text-sm")}
-          >
+          <button type="button" onClick={handleClear} className={cn(textLink, "ml-2 px-3 py-2 text-sm")}>
             Change
           </button>
         )}
       </div>
       {loading && !selected && (
-        <p className="mt-1 text-xs text-muted" role="status">Searching patients…</p>
+        <p className="mt-1 text-xs text-muted" role="status">
+          Searching patients…
+        </p>
       )}
       {open && !selected && results.length > 0 && (
-        <div id={listId} role="listbox" aria-label="Patient matches" className="absolute z-10 mt-1 w-full overflow-auto rounded-row border border-hairline bg-white shadow-lift max-h-60">
+        <div
+          id={listId}
+          role="listbox"
+          aria-label="Patient matches"
+          className="absolute z-10 mt-1 w-full overflow-auto rounded-row border border-hairline bg-white shadow-lift max-h-60"
+        >
           {results.map((p) => (
             <button
               key={p.id}

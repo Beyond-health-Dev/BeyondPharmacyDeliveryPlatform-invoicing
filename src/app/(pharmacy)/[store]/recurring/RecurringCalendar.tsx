@@ -1,19 +1,12 @@
 "use client";
-import {scheduleRequest} from "@/lib/scheduleRequest";
+import { scheduleRequest } from "@/lib/scheduleRequest";
 
 import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { ChevronLeft, ChevronRight } from "lucide-react";
 import Modal from "@/components/ui/Modal";
 import { useConfirm } from "@/components/ui/DialogsProvider";
-import {
-  button,
-  card,
-  cn,
-  input,
-  label,
-  sectionTitle,
-} from "@/lib/portalStyles";
+import { button, card, cn, input, label, sectionTitle } from "@/lib/portalStyles";
 import { BANNER_CLASSES } from "@/lib/statusTheme";
 import { vancouverWeekStartKey } from "@/lib/vancouverDate";
 import { holdNote, HOLD_TYPE_LABELS, instanceHolds, type WeeklyHoldInstance } from "@/lib/weeklyHolds";
@@ -49,7 +42,8 @@ interface CalendarInstance extends WeeklyHoldInstance {
   assignedDriverName: string | null;
   assignedDriverId: string | null;
   skipDate: string | null;
-  generatedOrderStatus: string | null;plannedDriverName?:string|null;
+  generatedOrderStatus: string | null;
+  plannedDriverName?: string | null;
 }
 
 interface CalendarResponse {
@@ -84,9 +78,7 @@ function dateFromKey(key: string) {
 // the right weekday. Never pass `new Date()`: its UTC date is tomorrow from
 // ~5 PM Pacific, so take the current week from vancouverWeekStartKey().
 function weekStart(date: Date) {
-  const start = new Date(
-    Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), date.getUTCDate())
-  );
+  const start = new Date(Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), date.getUTCDate()));
   start.setUTCDate(start.getUTCDate() - start.getUTCDay());
   return start;
 }
@@ -131,23 +123,16 @@ export default function RecurringCalendar({
   const [result, setResult] = useState<CalendarResult | null>(null);
   const [mutationError, setMutationError] = useState("");
   const [pendingAction, setPendingAction] = useState<"hold" | "delete" | null>(null);
-  const [selectedInstance, setSelectedInstance] =
-    useState<CalendarInstance | null>(null);
+  const [selectedInstance, setSelectedInstance] = useState<CalendarInstance | null>(null);
   const [holdReasonDraft, setHoldReasonDraft] = useState("");
   const [activeDriverFilter, setActiveDriverFilter] = useState<string>(ALL);
   // Where focus goes when a Retry that had it succeeds and its alert goes.
   const weekRef = useRef<HTMLOListElement>(null);
   const quickViewRef = useRef<HTMLDivElement>(null);
 
-  const { start, end } = useMemo(
-    () => getCalendarRange(visibleWeek),
-    [visibleWeek]
-  );
+  const { start, end } = useMemo(() => getCalendarRange(visibleWeek), [visibleWeek]);
 
-  const days = useMemo(
-    () => Array.from({ length: 7 }, (_, index) => addDays(start, index)),
-    [start]
-  );
+  const days = useMemo(() => Array.from({ length: 7 }, (_, index) => addDays(start, index)), [start]);
   const startKey = dateKey(start);
   const endKey = dateKey(end);
   const weekLabel = WEEK_RANGE.formatRange(start, addDays(end, -1));
@@ -234,7 +219,9 @@ export default function RecurringCalendar({
         if (controller.signal.aborted) return;
         const fresh = body.instances;
         setResult({ week: weekKey, key: requestKey, instances: fresh, error: "" });
-        setSelectedInstance((selected) => selected ? fresh.find((row) => row.id === selected.id) ?? null : null);
+        setSelectedInstance((selected) =>
+          selected ? (fresh.find((row) => row.id === selected.id) ?? null) : null,
+        );
       })
       .catch((err) => {
         if (!controller.signal.aborted) {
@@ -284,7 +271,8 @@ export default function RecurringCalendar({
             ...(instance.holdType === "WEEK" ? { scope: "WEEK" } : {}),
             ...(holding ? { reason } : {}),
           }),
-        },confirm
+        },
+        confirm,
       );
       if (!res.ok) {
         const body = await res.json().catch(() => ({}));
@@ -319,10 +307,9 @@ export default function RecurringCalendar({
 
     const fallback = "Failed to delete recurring profile";
     try {
-      const res = await fetch(
-        `/api/${storeSlug}/recurring/${instance.recurringOrderId}`,
-        { method: "DELETE" }
-      );
+      const res = await fetch(`/api/${storeSlug}/recurring/${instance.recurringOrderId}`, {
+        method: "DELETE",
+      });
       if (!res.ok) {
         const body = await res.json().catch(() => ({}));
         setMutationError(body.error || fallback);
@@ -347,7 +334,9 @@ export default function RecurringCalendar({
     <section className={cn(card, styles.calendar)} aria-labelledby={headingId}>
       <header className={styles.header}>
         <div>
-          <h2 id={headingId} className={sectionTitle}>Recurring calendar</h2>
+          <h2 id={headingId} className={sectionTitle}>
+            Recurring calendar
+          </h2>
           <p className={styles.weekRange} aria-live="polite">
             {weekLabel}
           </p>
@@ -418,10 +407,17 @@ export default function RecurringCalendar({
         />
       )}
 
-      <ol ref={weekRef} className={styles.week} role="list" aria-label="Days of the week" aria-busy={pending} tabIndex={0}>
+      <ol
+        ref={weekRef}
+        className={styles.week}
+        role="list"
+        aria-label="Days of the week"
+        aria-busy={pending}
+        tabIndex={0}
+      >
         {days.map((day) => {
           const key = dateKey(day);
-          const dayInstances = hasRows ? instancesByDate.get(key) ?? [] : [];
+          const dayInstances = hasRows ? (instancesByDate.get(key) ?? []) : [];
           const today = key === todayKey;
           const empty = hasRows && dayInstances.length === 0;
 
@@ -440,7 +436,9 @@ export default function RecurringCalendar({
                   {dayInstances.length > 0 && (
                     <span className={styles.dayCount}>
                       {dayInstances.length}
-                      <span className="sr-only">{dayInstances.length === 1 ? " delivery" : " deliveries"}</span>
+                      <span className="sr-only">
+                        {dayInstances.length === 1 ? " delivery" : " deliveries"}
+                      </span>
                     </span>
                   )}
                 </span>
@@ -504,9 +502,7 @@ export default function RecurringCalendar({
                 <h3 id={quickViewId} className={sectionTitle}>
                   {selectedInstance.patientName}
                 </h3>
-                <p className="text-sm text-muted">
-                  {FULL_DATE.format(dateFromKey(selectedInstance.date))}
-                </p>
+                <p className="text-sm text-muted">{FULL_DATE.format(dateFromKey(selectedInstance.date))}</p>
               </div>
               <button
                 type="button"
@@ -524,15 +520,12 @@ export default function RecurringCalendar({
                 value={`${selectedInstance.deliveryAddress}, ${selectedInstance.deliveryCity}`}
               />
               <QuickViewRow label="Zone" value={selectedInstance.zoneName} />
-              <QuickViewRow
-                label="Driver"
-                value={selectedInstance.assignedDriverName ?? "Unassigned"}
-              />
-              <QuickViewRow
-                label="Status"
-                value={holdLabel(selectedInstance) ?? "Scheduled"}
-              />
-              {selectedInstance.plannedDriverName&&selectedInstance.plannedDriverName!==selectedInstance.assignedDriverName&&<QuickViewRow label="Planned driver" value={selectedInstance.plannedDriverName}/>}
+              <QuickViewRow label="Driver" value={selectedInstance.assignedDriverName ?? "Unassigned"} />
+              <QuickViewRow label="Status" value={holdLabel(selectedInstance) ?? "Scheduled"} />
+              {selectedInstance.plannedDriverName &&
+                selectedInstance.plannedDriverName !== selectedInstance.assignedDriverName && (
+                  <QuickViewRow label="Planned driver" value={selectedInstance.plannedDriverName} />
+                )}
               {selectedInstance.generatedOrderStatus && (
                 <QuickViewRow
                   label="Generated order"
@@ -549,7 +542,8 @@ export default function RecurringCalendar({
                       const note = holdNote(hold);
                       return (
                         <li key={hold.type} className="whitespace-pre-line">
-                          {HOLD_TYPE_LABELS[hold.type]}{note && `: ${note}`}
+                          {HOLD_TYPE_LABELS[hold.type]}
+                          {note && `: ${note}`}
                         </li>
                       );
                     })}
@@ -587,7 +581,10 @@ export default function RecurringCalendar({
                 retrying={retrying}
                 onRetry={refreshCalendar}
                 restoreFocusTo={() => quickViewRef.current?.closest<HTMLElement>('[role="dialog"]')}
-                className={cn("mt-4 flex flex-wrap items-center justify-between gap-2 rounded-row p-3 text-sm", BANNER_CLASSES.error)}
+                className={cn(
+                  "mt-4 flex flex-wrap items-center justify-between gap-2 rounded-row p-3 text-sm",
+                  BANNER_CLASSES.error,
+                )}
                 buttonClassName={retryButton}
               />
             )}
@@ -604,16 +601,16 @@ export default function RecurringCalendar({
                   aria-disabled={holdBlocked}
                   className={cn(
                     button("secondary", "sm"),
-                    "justify-center aria-disabled:cursor-not-allowed aria-disabled:opacity-50"
+                    "justify-center aria-disabled:cursor-not-allowed aria-disabled:opacity-50",
                   )}
                 >
                   {pendingAction === "hold" || refreshing
                     ? "Updating…"
                     : selectedInstance.holdType === "WEEK"
-                    ? "Resume week"
-                    : selectedInstance.isHeld
-                      ? "Resume delivery"
-                      : "Hold delivery"}
+                      ? "Resume week"
+                      : selectedInstance.isHeld
+                        ? "Resume delivery"
+                        : "Hold delivery"}
                 </button>
               )}
               <button
@@ -633,14 +630,15 @@ export default function RecurringCalendar({
 }
 
 const quickViewLabel = "text-label font-bold uppercase tracking-label text-muted";
-const retryButton = cn(button("secondary", "sm"), "aria-disabled:cursor-not-allowed aria-disabled:opacity-50");
+const retryButton = cn(
+  button("secondary", "sm"),
+  "aria-disabled:cursor-not-allowed aria-disabled:opacity-50",
+);
 
 function QuickViewRow({ label, value }: { label: string; value: string }) {
   return (
     <div>
-      <p className={quickViewLabel}>
-        {label}
-      </p>
+      <p className={quickViewLabel}>{label}</p>
       <p className="text-sm font-medium text-ink">{value}</p>
     </div>
   );
@@ -658,12 +656,7 @@ function CalendarDriverTab({
   onClick: () => void;
 }) {
   return (
-    <button
-      type="button"
-      onClick={onClick}
-      aria-pressed={active}
-      className={styles.filter}
-    >
+    <button type="button" onClick={onClick} aria-pressed={active} className={styles.filter}>
       <span>{label}</span>
       {count !== null && <span className={styles.filterCount}>{count}</span>}
     </button>

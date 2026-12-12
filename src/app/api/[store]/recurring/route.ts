@@ -1,4 +1,4 @@
-import {validDay} from "@/lib/vancouverDate";
+import { validDay } from "@/lib/vancouverDate";
 import { NextRequest, NextResponse } from "next/server";
 import { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/db";
@@ -43,22 +43,19 @@ function normalizeIntervalWeeks(value: unknown) {
 function normalizeAnchorDate(value: unknown, fallback: Date) {
   if (typeof value !== "string" || !value.trim()) return fallback;
 
-  if(!validDay(value))return null;
+  if (!validDay(value)) return null;
   const date = new Date(`${value.trim()}T00:00:00.000Z`);
   return Number.isNaN(date.getTime()) ? null : date;
 }
 
 function isValidStoreDriver(
   driver: DriverCandidate | null | undefined,
-  storeId: string
+  storeId: string,
 ): driver is DriverCandidate {
   return !!driver && driver.role === "DRIVER" && driver.isActive && driver.storeId === storeId;
 }
 
-export async function POST(
-  req: NextRequest,
-  { params }: { params: Promise<{ store: string }> }
-) {
+export async function POST(req: NextRequest, { params }: { params: Promise<{ store: string }> }) {
   const { store: storeSlug } = await params;
   const access = await requireStoreAdmin(await resolveStore(storeSlug));
   if (access.error) return access.error;
@@ -79,7 +76,7 @@ export async function POST(
   if (!patientName || !deliveryAddress || !deliveryCity || !deliveryPostalCode) {
     return NextResponse.json(
       { error: "patientName, deliveryAddress, deliveryCity, and deliveryPostalCode are required" },
-      { status: 400 }
+      { status: 400 },
     );
   }
 
@@ -87,34 +84,33 @@ export async function POST(
   if (!activeDays) {
     return NextResponse.json(
       { error: "activeDays must be a non-empty array of day numbers (0-6)" },
-      { status: 400 }
+      { status: 400 },
     );
   }
 
   if (!recurrenceIntervalWeeks) {
-    return NextResponse.json(
-      { error: "recurrenceIntervalWeeks must be 1 or 2" },
-      { status: 400 }
-    );
+    return NextResponse.json({ error: "recurrenceIntervalWeeks must be 1 or 2" }, { status: 400 });
   }
 
   const deliveryDate = getVancouverDeliveryDateInfo();
-  const recurrenceAnchorDate = normalizeAnchorDate(
-    body.recurrenceAnchorDate,
-    deliveryDate.dayStart
-  );
-  if (!recurrenceAnchorDate||recurrenceAnchorDate>deliveryDate.dayStart) {
-    return NextResponse.json(
-      { error: "recurrenceAnchorDate must be a valid date" },
-      { status: 400 }
-    );
+  const recurrenceAnchorDate = normalizeAnchorDate(body.recurrenceAnchorDate, deliveryDate.dayStart);
+  if (!recurrenceAnchorDate || recurrenceAnchorDate > deliveryDate.dayStart) {
+    return NextResponse.json({ error: "recurrenceAnchorDate must be a valid date" }, { status: 400 });
   }
 
   const zone = await prisma.deliveryZone.findFirst({
     where: { id: body.deliveryZoneId, storeId: store.id, isActive: true },
     include: {
       defaultDriver: {
-        select: { id: true,role:true,isActive:true,storeId:true,name:true,email:true },
+        select: {
+          id: true,
+          role: true,
+          isActive: true,
+          storeId: true,
+          name: true,
+          email: true,
+          provider: true,
+        },
       },
     },
   });
@@ -123,7 +119,7 @@ export async function POST(
     return NextResponse.json({ error: "Invalid delivery zone" }, { status: 400 });
   }
 
-  let assignedDriver: { id: string; name: string; email: string } | null = null;
+  let assignedDriver: { provider?: string | null; id: string; name: string; email: string } | null = null;
   if (assignedDriverId) {
     const driver = await prisma.user.findFirst({
       where: {
@@ -132,7 +128,7 @@ export async function POST(
         isActive: true,
         storeId: store.id,
       },
-      select: { id: true, name: true, email: true },
+      select: { id: true, name: true, email: true, provider: true },
     });
 
     if (!driver) {
@@ -156,10 +152,7 @@ export async function POST(
   let deliveryAddressId: string | null = null;
   if (requestedAddressId) {
     if (!patientId) {
-      return NextResponse.json(
-        { error: "Saved address requires a patient selection" },
-        { status: 400 }
-      );
+      return NextResponse.json({ error: "Saved address requires a patient selection" }, { status: 400 });
     }
 
     const address = await prisma.address.findFirst({
@@ -184,24 +177,29 @@ export async function POST(
     deliveryAddress,
     deliveryCity,
     deliveryPostalCode,
-    activeDays,recurrenceIntervalWeeks,recurrenceAnchorDate,
+    activeDays,
+    recurrenceIntervalWeeks,
+    recurrenceAnchorDate,
   });
 
   if (duplicate) {
     return NextResponse.json(
       { error: formatRecurringDuplicateMessage({ patientName }, duplicate) },
-      { status: 409 }
+      { status: 409 },
     );
   }
 
   const dueToday =
     activeDays.includes(deliveryDate.dayOfWeek) &&
-    isRecurringScheduleDue(
-      { recurrenceIntervalWeeks, recurrenceAnchorDate },
-      deliveryDate
-    );
-  const effectiveDriver=assignedDriver??(isValidStoreDriver(zone.defaultDriver,store.id)?zone.defaultDriver:null);
+    isRecurringScheduleDue({ recurrenceIntervalWeeks, recurrenceAnchorDate }, deliveryDate);
+  const effectiveDriver =
+    assignedDriver ?? (isValidStoreDriver(zone.defaultDriver, store.id) ? zone.defaultDriver : null);
   const routeTodayToSpoke = isSelectedSpokeProvider(effectiveDriver?.id);
+  if (
+    (effectiveDriver?.provider === "SPOKE" && !routeTodayToSpoke) ||
+    (effectiveDriver?.provider === "INTERNAL" && routeTodayToSpoke)
+  )
+    return NextResponse.json({ error: "Verify Anchor routing before saving this profile." }, { status: 409 });
 
   const { recurringOrder, finalPatientId, finalAddressId } = await prisma.$transaction(async (tx) => {
     let finalPatientId = patientId;
@@ -228,7 +226,7 @@ export async function POST(
           city: deliveryCity,
           postalCode: deliveryPostalCode,
         },
-        { label: "Saved" }
+        { label: "Saved" },
       );
       finalAddressId = savedAddress.id;
     }
@@ -256,9 +254,7 @@ export async function POST(
     // If today is an active day, immediately create today's internal Order unless
     // the recurring profile explicitly selected the Spoke/Anchor provider.
     if (dueToday && !routeTodayToSpoke) {
-      const defaultDriverId = isValidStoreDriver(zone.defaultDriver, store.id)
-        ? zone.defaultDriver.id
-        : null;
+      const defaultDriverId = isValidStoreDriver(zone.defaultDriver, store.id) ? zone.defaultDriver.id : null;
       const driverId = assignedDriverId || defaultDriverId;
       const status = driverId ? "ASSIGNED" : "PENDING";
       try {
@@ -299,10 +295,7 @@ export async function POST(
   if (dueToday && routeTodayToSpoke) {
     try {
       await dispatchOrderToSpoke({
-        idempotencyKey: buildRecurringSpokeIdempotencyKey(
-          recurringOrder.id,
-          deliveryDate.dateKey
-        ),
+        idempotencyKey: buildRecurringSpokeIdempotencyKey(recurringOrder.id, deliveryDate.dateKey),
         patientId: finalPatientId,
         store: {
           id: store.id,
@@ -326,20 +319,19 @@ export async function POST(
       });
     } catch (err) {
       const spokeError =
-        err instanceof SpokeDispatchError
-          ? err
-          : new SpokeDispatchError("Failed to contact Spoke.", 502);
+        err instanceof SpokeDispatchError ? err : new SpokeDispatchError("Failed to contact Spoke.", 502);
 
       return NextResponse.json(
         {
           // The profile itself committed before the dispatch attempt — say so,
           // or staff re-enter it and trip the duplicate guard.
           error: `Recurring profile was saved, but today's Spoke dispatch failed: ${spokeError.message} Check the affected stop on Orders before retrying.`,
-          saved:true,external: true,
+          saved: true,
+          external: true,
           provider: "SPOKE",
           recurringOrder,
         },
-        { status: spokeError.statusCode }
+        { status: spokeError.statusCode },
       );
     }
   }

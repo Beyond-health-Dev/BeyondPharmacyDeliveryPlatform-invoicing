@@ -1,5 +1,12 @@
-import {lockProfile,pauseWork,restoreToday,finishRestore,Confirmation} from "@/lib/holdWorkflow";
-import {validDay} from "@/lib/vancouverDate";
+import {
+  lockProfile,
+  pauseWork,
+  restoreToday,
+  finishRestore,
+  Confirmation,
+  PendingCustody,
+} from "@/lib/holdWorkflow";
+import { validDay } from "@/lib/vancouverDate";
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/db";
 import { requireStoreAdmin } from "@/lib/storeAccess";
@@ -20,14 +27,14 @@ function normalizeOptionalId(value: unknown) {
 function normalizeAnchorDate(value: unknown) {
   if (typeof value !== "string" || !value.trim()) return null;
 
-  if(!validDay(value))return null;
+  if (!validDay(value)) return null;
   const date = new Date(`${value.trim()}T00:00:00.000Z`);
   return Number.isNaN(date.getTime()) ? null : date;
 }
 
 export async function PATCH(
   req: NextRequest,
-  { params }: { params: Promise<{ store: string; id: string }> }
+  { params }: { params: Promise<{ store: string; id: string }> },
 ) {
   const { store: storeSlug, id } = await params;
   const access = await requireStoreAdmin(await resolveStore(storeSlug));
@@ -57,7 +64,7 @@ export async function PATCH(
     if (!nextActiveDays) {
       return NextResponse.json(
         { error: "activeDays must be a non-empty array of day numbers (0-6)" },
-        { status: 400 }
+        { status: 400 },
       );
     }
     updateData.activeDays = JSON.stringify(nextActiveDays);
@@ -74,10 +81,7 @@ export async function PATCH(
   if ("recurrenceIntervalWeeks" in body) {
     const recurrenceIntervalWeeks = Number(body.recurrenceIntervalWeeks);
     if (recurrenceIntervalWeeks !== 1 && recurrenceIntervalWeeks !== 2) {
-      return NextResponse.json(
-        { error: "recurrenceIntervalWeeks must be 1 or 2" },
-        { status: 400 }
-      );
+      return NextResponse.json({ error: "recurrenceIntervalWeeks must be 1 or 2" }, { status: 400 });
     }
     updateData.recurrenceIntervalWeeks = recurrenceIntervalWeeks;
   }
@@ -85,18 +89,12 @@ export async function PATCH(
   if ("recurrenceAnchorDate" in body) {
     const recurrenceAnchorDate = normalizeAnchorDate(body.recurrenceAnchorDate);
     if (!recurrenceAnchorDate) {
-      return NextResponse.json(
-        { error: "recurrenceAnchorDate must be a valid date" },
-        { status: 400 }
-      );
+      return NextResponse.json({ error: "recurrenceAnchorDate must be a valid date" }, { status: 400 });
     }
     // A future anchor makes weeksSinceAnchor negative in isRecurringScheduleDue,
     // which silently stops the profile from ever generating until that date.
     if (recurrenceAnchorDate.getTime() > Date.now()) {
-      return NextResponse.json(
-        { error: "recurrenceAnchorDate cannot be in the future" },
-        { status: 400 }
-      );
+      return NextResponse.json({ error: "recurrenceAnchorDate cannot be in the future" }, { status: 400 });
     }
     updateData.recurrenceAnchorDate = recurrenceAnchorDate;
   }
@@ -108,26 +106,24 @@ export async function PATCH(
       if (!body.holdStart || !body.holdEnd) {
         return NextResponse.json(
           { error: "holdStart and holdEnd are required when enabling hold" },
-          { status: 400 }
+          { status: 400 },
         );
       }
-      if(!validDay(body.holdStart)||!validDay(body.holdEnd))return NextResponse.json({error:"Invalid hold dates"},{status:400});
-      updateData.holdReason=typeof body.reason==="string"&&body.reason.trim()?body.reason.trim().slice(0,300):"Reason not recorded";
-      updateData.holdAuthorId=access.session.user.id;
+      if (!validDay(body.holdStart) || !validDay(body.holdEnd))
+        return NextResponse.json({ error: "Invalid hold dates" }, { status: 400 });
+      updateData.holdReason =
+        typeof body.reason === "string" && body.reason.trim()
+          ? body.reason.trim().slice(0, 300)
+          : "Reason not recorded";
+      updateData.holdAuthorId = access.session.user.id;
       const start = new Date(body.holdStart);
       const end = new Date(body.holdEnd);
       if (isNaN(start.getTime()) || isNaN(end.getTime())) {
-        return NextResponse.json(
-          { error: "holdStart and holdEnd must be valid dates" },
-          { status: 400 }
-        );
+        return NextResponse.json({ error: "holdStart and holdEnd must be valid dates" }, { status: 400 });
       }
       // Both days are included, so a one-day hold starts and ends on the same day.
       if (end < start) {
-        return NextResponse.json(
-          { error: "holdEnd can't be before holdStart" },
-          { status: 400 }
-        );
+        return NextResponse.json({ error: "holdEnd can't be before holdStart" }, { status: 400 });
       }
       updateData.holdStart = start;
       updateData.holdEnd = end;
@@ -177,23 +173,20 @@ export async function PATCH(
   }
 
   if (Object.keys(updateData).length === 0) {
-    return NextResponse.json(
-      { error: "No valid fields to update" },
-      { status: 400 }
-    );
+    return NextResponse.json({ error: "No valid fields to update" }, { status: 400 });
   }
 
-  const nextIsActive =
-    typeof body.isActive === "boolean" ? body.isActive : existing.isActive;
+  const nextIsActive = typeof body.isActive === "boolean" ? body.isActive : existing.isActive;
   const shouldCheckDuplicate =
-    nextIsActive && (body.isActive === true || "activeDays" in body || "recurrenceIntervalWeeks" in body || "recurrenceAnchorDate" in body);
+    nextIsActive &&
+    (body.isActive === true ||
+      "activeDays" in body ||
+      "recurrenceIntervalWeeks" in body ||
+      "recurrenceAnchorDate" in body);
 
   if (shouldCheckDuplicate) {
     if (!nextActiveDays) {
-      return NextResponse.json(
-        { error: "Existing activeDays are invalid" },
-        { status: 400 }
-      );
+      return NextResponse.json({ error: "Existing activeDays are invalid" }, { status: 400 });
     }
 
     const duplicate = await findRecurringDuplicate(
@@ -206,101 +199,116 @@ export async function PATCH(
         deliveryAddress: existing.deliveryAddress,
         deliveryCity: existing.deliveryCity,
         deliveryPostalCode: existing.deliveryPostalCode,
-        activeDays: nextActiveDays,recurrenceIntervalWeeks:Number(updateData.recurrenceIntervalWeeks??existing.recurrenceIntervalWeeks),recurrenceAnchorDate:(updateData.recurrenceAnchorDate as Date)??existing.recurrenceAnchorDate,
+        activeDays: nextActiveDays,
+        recurrenceIntervalWeeks: Number(
+          updateData.recurrenceIntervalWeeks ?? existing.recurrenceIntervalWeeks,
+        ),
+        recurrenceAnchorDate: (updateData.recurrenceAnchorDate as Date) ?? existing.recurrenceAnchorDate,
       },
-      { excludeId: id }
+      { excludeId: id },
     );
 
     if (duplicate) {
       return NextResponse.json(
         {
-          error: formatRecurringDuplicateMessage(
-            { patientName: existing.patientName },
-            duplicate
-          ),
+          error: formatRecurringDuplicateMessage({ patientName: existing.patientName }, duplicate),
         },
-        { status: 409 }
+        { status: 409 },
       );
     }
   }
 
-  try{
-  const change=await prisma.$transaction(async tx=>{
-  const locked=await lockProfile(tx,id,store.id);
-  if(!locked||+locked.updatedAt!==+existing.updatedAt)return null;
-  const updated = await tx.recurringOrder.update({
-    where: { id, storeId: store.id },
-    data: updateData,
-  });
+  try {
+    const change = await prisma.$transaction(async (tx) => {
+      const locked = await lockProfile(tx, id, store.id);
+      if (!locked || +locked.updatedAt !== +existing.updatedAt) return null;
+      const updated = await tx.recurringOrder.update({
+        where: { id, storeId: store.id },
+        data: updateData,
+      });
 
-  // Propagate a driver reassignment to today's (and any future) already-generated
-  // orders that haven't left the pharmacy yet. Without this, an order created by
-  // the 6 AM run keeps the OLD driver all day and never appears on the newly
-  // assigned driver's app — the change would only apply from tomorrow.
-  let reassignedOrders = 0;
-  if ("assignedDriverId" in body) {
-    const newDriverId = normalizeOptionalId(body.assignedDriverId);
-    if (isSelectedSpokeProvider(newDriverId)) {
-      // Profile now routes to Spoke from the next generation. Existing in-house
-      // orders keep their current driver — converting them into a Spoke handoff
-      // is an explicit action (cancel + re-enter), not a PATCH side effect.
-    } else {
-      // Resolve the effective driver the same way generation does:
-      // profile driver, else the zone's default driver, else unassigned.
-      let effectiveDriverId = newDriverId;
-      if (!effectiveDriverId) {
-        const zone = await tx.deliveryZone.findUnique({
-          // The zone sent in this same request wins over the stored one.
-          where: { id: (updateData.deliveryZoneId as string | undefined) ?? existing.deliveryZoneId },
-          select: {
-            defaultDriver: {
-              select: { id: true, role: true, isActive: true, storeId: true },
+      // Propagate a driver reassignment to today's (and any future) already-generated
+      // orders that haven't left the pharmacy yet. Without this, an order created by
+      // the 6 AM run keeps the OLD driver all day and never appears on the newly
+      // assigned driver's app — the change would only apply from tomorrow.
+      let reassignedOrders = 0;
+      if ("assignedDriverId" in body) {
+        const newDriverId = normalizeOptionalId(body.assignedDriverId);
+        if (isSelectedSpokeProvider(newDriverId)) {
+          // Profile now routes to Spoke from the next generation. Existing in-house
+          // orders keep their current driver — converting them into a Spoke handoff
+          // is an explicit action (cancel + re-enter), not a PATCH side effect.
+        } else {
+          // Resolve the effective driver the same way generation does:
+          // profile driver, else the zone's default driver, else unassigned.
+          let effectiveDriverId = newDriverId;
+          if (!effectiveDriverId) {
+            const zone = await tx.deliveryZone.findUnique({
+              // The zone sent in this same request wins over the stored one.
+              where: { id: (updateData.deliveryZoneId as string | undefined) ?? existing.deliveryZoneId },
+              select: {
+                defaultDriver: {
+                  select: { id: true, role: true, isActive: true, storeId: true },
+                },
+              },
+            });
+            const zoneDefault = zone?.defaultDriver;
+            effectiveDriverId =
+              zoneDefault &&
+              zoneDefault.role === "DRIVER" &&
+              zoneDefault.isActive &&
+              zoneDefault.storeId === store.id &&
+              !isSelectedSpokeProvider(zoneDefault.id)
+                ? zoneDefault.id
+                : null;
+          }
+
+          // Only orders still in the pharmacy's hands move; anything picked up,
+          // in transit, or settled is deliberately left with its current driver.
+          const synced = await tx.order.updateMany({
+            where: {
+              recurringOrderId: id,
+              storeId: store.id,
+              scheduledDate: { gte: getVancouverDeliveryDateInfo().dayStart },
+              status: { in: ["PENDING", "ASSIGNED"] },
             },
-          },
-        });
-        const zoneDefault = zone?.defaultDriver;
-        effectiveDriverId =
-          zoneDefault &&
-          zoneDefault.role === "DRIVER" &&
-          zoneDefault.isActive &&
-          zoneDefault.storeId === store.id &&
-          !isSelectedSpokeProvider(zoneDefault.id)
-            ? zoneDefault.id
-            : null;
+            data: {
+              assignedDriverId: effectiveDriverId,
+              status: effectiveDriverId ? "ASSIGNED" : "PENDING",
+            },
+          });
+          reassignedOrders = synced.count;
+        }
       }
 
-      // Only orders still in the pharmacy's hands move; anything picked up,
-      // in transit, or settled is deliberately left with its current driver.
-      const synced = await tx.order.updateMany({
-        where: {
-          recurringOrderId: id,
-          storeId: store.id,
-          scheduledDate: { gte: getVancouverDeliveryDateInfo().dayStart },
-          status: { in: ["PENDING", "ASSIGNED"] },
-        },
-        data: {
-          assignedDriverId: effectiveDriverId,
-          status: effectiveDriverId ? "ASSIGNED" : "PENDING",
-        },
-      });
-      reassignedOrders = synced.count;
-    }
+      let pending = 0,
+        outcome;
+      if (body.isOnHold === true)
+        pending = await pauseWork(
+          tx,
+          id,
+          store.id,
+          updated.holdStart!,
+          new Date(+updated.holdEnd! + 86400000),
+        );
+      if (body.isActive === false)
+        pending = await pauseWork(tx, id, store.id, getVancouverDeliveryDateInfo().dayStart);
+      if (body.isOnHold === false && locked.isOnHold)
+        outcome = await restoreToday(tx, id, store.id, body.confirmTarget);
+      return { ...updated, reassignedOrders, pending, outcome };
+    });
+    if (!change) return NextResponse.json({ error: "Profile changed. Refresh to review." }, { status: 409 });
+    return NextResponse.json({ ...change, warning: await finishRestore(change.outcome, id, store.id) });
+  } catch (e) {
+    if (e instanceof PendingCustody) return NextResponse.json({ error: e.message }, { status: 409 });
+    if (e instanceof Confirmation) return NextResponse.json({ confirmTarget: e.message }, { status: 409 });
+    throw e;
   }
-
-  let pending=0, outcome;
-  if(body.isOnHold===true)pending=await pauseWork(tx,id,store.id,updated.holdStart!,new Date(+updated.holdEnd!+86400000));
-  if(body.isActive===false)pending=await pauseWork(tx,id,store.id,getVancouverDeliveryDateInfo().dayStart);
-  if(body.isOnHold===false&&locked.isOnHold)outcome=await restoreToday(tx,id,store.id,body.confirmTarget);
-  return {...updated,reassignedOrders,pending,outcome};
-  });
-  if(!change)return NextResponse.json({error:"Profile changed. Refresh to review."},{status:409});
-  return NextResponse.json({...change,warning:await finishRestore(change.outcome,id,store.id)});
-  }catch(e){if(e instanceof Confirmation)return NextResponse.json({confirmTarget:e.message},{status:409});throw e;}
 }
 
 export async function DELETE(
   req: NextRequest,
-  { params }: { params: Promise<{ store: string; id: string }> }
+  { params }: { params: Promise<{ store: string; id: string }> },
 ) {
   const { store: storeSlug, id } = await params;
   const access = await requireStoreAdmin(await resolveStore(storeSlug));
@@ -312,9 +320,9 @@ export async function DELETE(
     return NextResponse.json({ error: "Recurring order not found" }, { status: 404 });
   }
 
-  const pending=await prisma.$transaction(async tx=>{
-    await tx.recurringOrder.update({where:{id,storeId:store.id},data:{isActive:false}});
-    return pauseWork(tx,id,store.id,getVancouverDeliveryDateInfo().dayStart);
+  const pending = await prisma.$transaction(async (tx) => {
+    await tx.recurringOrder.update({ where: { id, storeId: store.id }, data: { isActive: false } });
+    return pauseWork(tx, id, store.id, getVancouverDeliveryDateInfo().dayStart);
   });
-  return NextResponse.json({message:"Profile archived",pending});
+  return NextResponse.json({ message: "Profile archived", pending });
 }

@@ -18,7 +18,12 @@ const stores = new Map([STORE, OTHER_STORE].map((store) => [store.id, store]));
 const users = new Map([[ANCHOR.id, ANCHOR]]);
 
 export const rows: ExternalDispatch[] = [];
-export const notifications: Array<{ type: string; message: string; storeId: string; orderId?: string | null }> = [];
+export const notifications: Array<{
+  type: string;
+  message: string;
+  storeId: string;
+  orderId?: string | null;
+}> = [];
 
 const FILTER_KEYS = new Set([
   "id",
@@ -27,7 +32,15 @@ const FILTER_KEYS = new Set([
   "status",
   "spokeStopId",
   "workflowStep",
-  "storeId","store","revision","sendToken","holdState","needsReview","unassignedId","aliases","lastEventAt",
+  "storeId",
+  "store",
+  "revision",
+  "sendToken",
+  "holdState",
+  "needsReview",
+  "unassignedId",
+  "aliases",
+  "lastEventAt",
   "scheduledDate",
   "updatedAt",
   "OR",
@@ -41,8 +54,8 @@ function matchesValue(value: unknown, filter: unknown, key: string): boolean {
   const operators = filter as Record<string, unknown>;
   return Object.entries(operators).every(([op, operand]) => {
     if (op === "in" && Array.isArray(operand)) return operand.includes(value);
-    if(op==="has"&&Array.isArray(value))return value.includes(operand);
-    if(op==="gte"&&operand instanceof Date && value instanceof Date)return value>=operand;
+    if (op === "has" && Array.isArray(value)) return value.includes(operand);
+    if (op === "gte" && operand instanceof Date && value instanceof Date) return value >= operand;
     if (op === "lt" && operand instanceof Date && value instanceof Date) return value < operand;
     if (op === "lte" && operand instanceof Date && value instanceof Date) return value <= operand;
     // As in SQL, `not` and `notIn` never match a NULL column.
@@ -61,8 +74,8 @@ function checkFilter(where: Record<string, unknown>) {
 
 function matches(row: ExternalDispatch, where: Record<string, unknown>): boolean {
   return Object.entries(where).every(([key, filter]) => {
-    if(filter===undefined) return true;
-    if(key==="store")return (filter as {isActive:boolean}).isActive;
+    if (filter === undefined) return true;
+    if (key === "store") return (filter as { isActive: boolean }).isActive;
     if (key === "OR") {
       return (filter as Array<Record<string, unknown>>).some((branch) => matches(row, branch));
     }
@@ -85,7 +98,7 @@ function uniqueError(target: string) {
 
 function stored(data: Record<string, unknown>) {
   return Object.fromEntries(
-    Object.entries(data).map(([key, value]) => [key, value === Prisma.JsonNull ? null : value])
+    Object.entries(data).map(([key, value]) => [key, value === Prisma.JsonNull ? null : value]),
   );
 }
 
@@ -96,14 +109,21 @@ function changes(data: Record<string, unknown>) {
   return stored(Object.fromEntries(Object.entries(data).filter(([, value]) => value !== undefined)));
 }
 
-function shape(row: ExternalDispatch, args: { select?: Record<string, boolean>; include?: Record<string, unknown> }) {
+function shape(
+  row: ExternalDispatch,
+  args: { select?: Record<string, boolean>; include?: Record<string, unknown> },
+) {
   if (args.select) {
-    return Object.fromEntries(Object.keys(args.select).map((key) => [key, row[key as keyof ExternalDispatch]]));
+    return Object.fromEntries(
+      Object.keys(args.select).map((key) => [key, row[key as keyof ExternalDispatch]]),
+    );
   }
   const copy: Record<string, unknown> = { ...row };
   if (args.include?.store) copy.store = stores.get(row.storeId) ?? null;
   if (args.include?.selectedProviderUser) {
-    copy.selectedProviderUser = row.selectedProviderUserId ? users.get(row.selectedProviderUserId) ?? null : null;
+    copy.selectedProviderUser = row.selectedProviderUserId
+      ? (users.get(row.selectedProviderUserId) ?? null)
+      : null;
   }
   return copy;
 }
@@ -115,7 +135,11 @@ function findOne(where: Record<string, unknown>) {
 // The plain implementations, so a test can wrap one to change the row between
 // two of the code's own statements.
 export const impl = {
-  findUnique: async (args: { where: Record<string, unknown>; select?: Record<string, boolean>; include?: Record<string, unknown> }) => {
+  findUnique: async (args: {
+    where: Record<string, unknown>;
+    select?: Record<string, boolean>;
+    include?: Record<string, unknown>;
+  }) => {
     const row = findOne(args.where);
     return row ? shape(row, args) : null;
   },
@@ -166,11 +190,19 @@ export const notification = {
   }),
 };
 
-const inbox=new Map<string,Record<string,unknown>>();
-const client = { externalDispatch, notification,spokeInbox:{
- upsert:async ({create}:{create:{fingerprint:string}})=>{if(!inbox.has(create.fingerprint))inbox.set(create.fingerprint,create);return inbox.get(create.fingerprint)},
- update:async ({where,data}:{where:{fingerprint:string};data:Record<string,unknown>})=>Object.assign(inbox.get(where.fingerprint)!,data),
-}};
+const inbox = new Map<string, Record<string, unknown>>();
+const client = {
+  externalDispatch,
+  notification,
+  spokeInbox: {
+    upsert: async ({ create }: { create: { fingerprint: string } }) => {
+      if (!inbox.has(create.fingerprint)) inbox.set(create.fingerprint, create);
+      return inbox.get(create.fingerprint);
+    },
+    update: async ({ where, data }: { where: { fingerprint: string }; data: Record<string, unknown> }) =>
+      Object.assign(inbox.get(where.fingerprint)!, data),
+  },
+};
 
 export const dbModule = {
   prisma: {
@@ -214,7 +246,22 @@ export function addRow(fields: Partial<ExternalDispatch> = {}): ExternalDispatch
     lastWebhookEventType: null,
     trackingLink: null,
     deliveredAt: null,
-    sendToken:null,leaseUntil:null,needsReview:false,submittedAt:null,lastEventAt:null,unassignedId:null,aliases:[],nextCheckAt:null,profileId:null,holdState:null,occurrenceId:crypto.randomUUID(),revision:0,extraDelivery:false,requestHash:null,resolvedAt:null, failedAt: null,
+    sendToken: null,
+    leaseUntil: null,
+    needsReview: false,
+    submittedAt: null,
+    lastEventAt: null,
+    unassignedId: null,
+    aliases: [],
+    nextCheckAt: null,
+    profileId: null,
+    holdState: null,
+    occurrenceId: crypto.randomUUID(),
+    revision: 0,
+    extraDelivery: false,
+    requestHash: null,
+    resolvedAt: null,
+    failedAt: null,
     errorMessage: null,
     storeId: STORE.id,
     createdById: "admin_1",
@@ -233,7 +280,8 @@ export function row(id: string) {
 }
 
 export function resetTable() {
-  inbox.clear();rows.length = 0;
+  inbox.clear();
+  rows.length = 0;
   notifications.length = 0;
   nextId = 1;
   // Back to the plain implementations, dropping any a test set.

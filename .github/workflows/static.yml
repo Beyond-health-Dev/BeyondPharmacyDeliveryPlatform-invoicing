@@ -36,3 +36,15 @@ jobs:
       - run: bash tests/upgrade.sh
       - run: npm run verify
       - run: npm run build
+      - run: npx playwright install --with-deps chromium
+      - name: Test the production build with synthetic staff and driver sessions
+        env:
+          AUTH_URL: http://127.0.0.1:3782
+          AUTH_TRUST_HOST: "true"
+          SPOKE_PROVIDER_USER_IDS: anchor
+        run: |
+          ./node_modules/.bin/next start -H 127.0.0.1 -p 3782 &
+          server=$!
+          trap 'kill "$server" || true' EXIT
+          curl --silent --fail --retry 20 --retry-delay 1 --retry-connrefused "$AUTH_URL/login" -o /dev/null
+          npm run test:browser

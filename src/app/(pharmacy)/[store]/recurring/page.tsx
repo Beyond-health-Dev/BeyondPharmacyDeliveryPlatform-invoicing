@@ -9,11 +9,7 @@ import { getZoneSuggestionData } from "@/lib/zoneHistory";
 import { recurringSkipScope } from "@/lib/recurringHolds";
 import { vancouverTodayKey, vancouverWeekRange } from "@/lib/vancouverDate";
 
-export default async function RecurringPage({
-  params,
-}: {
-  params: Promise<{ store: string }>;
-}) {
+export default async function RecurringPage({ params }: { params: Promise<{ store: string }> }) {
   const { store: storeSlug } = await params;
   const store = await resolveStore(storeSlug);
   if (!store) notFound();
@@ -50,10 +46,7 @@ export default async function RecurringPage({
     }),
   ]);
   const zoneOptions = zones.map((z) => ({ id: z.id, name: z.name, price: z.price }));
-  const { history: zoneHistory, fallbackZoneId } = await getZoneSuggestionData(
-    store.id,
-    zoneOptions
-  );
+  const { history: zoneHistory, fallbackZoneId } = await getZoneSuggestionData(store.id, zoneOptions);
   // Anchor (Spoke) deliveries don't use the zone price, so the forms hide the
   // zone selector for them.
   const driverOptions = drivers.map((d) => ({
@@ -62,8 +55,12 @@ export default async function RecurringPage({
   }));
   // Same visibility rule the delivery label sheets use (fully duplicated
   // profiles hidden, partly duplicated ones keep only their own days).
-  const orderItems = [...visibleRecurringProfiles(recurringOrders.filter(o=>o.isActive)),...visibleRecurringProfiles(recurringOrders.filter(o=>!o.isActive))].map(({ order: o, activeDays }) => ({
-    id: o.id,revision:o.updatedAt.toISOString(),
+  const orderItems = [
+    ...visibleRecurringProfiles(recurringOrders.filter((o) => o.isActive)),
+    ...visibleRecurringProfiles(recurringOrders.filter((o) => !o.isActive)),
+  ].map(({ order: o, activeDays }) => ({
+    id: o.id,
+    revision: o.updatedAt.toISOString(),
     patientName: o.patientName,
     deliveryAddress: o.deliveryAddress,
     deliveryCity: o.deliveryCity,

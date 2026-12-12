@@ -1,217 +1,546 @@
 // This suite never targets an application database or a real courier.
-const assert = require('node:assert/strict')
-const {PrismaClient}=require('@prisma/client')
-const url=new URL(process.env.DATABASE_URL)
-assert.equal(url.hostname,'127.0.0.1')
-assert.equal(url.username,'delivery_test')
-assert.equal(process.env.DIRECT_URL, process.env.DATABASE_URL)
-const db=global.prisma=new PrismaClient()
-const { NextRequest }=require('next/server')
-const authPath=require.resolve('../src/lib/auth.ts')
-let user
-require.cache[authPath]={id:authPath,filename:authPath,loaded:true,exports:{auth:async()=>user?{user}:null}}
-const handler=(name)=>require('../src/app/api/[store]/'+name+'/route.ts')
-const calls=[]
-let response=()=>Response.json({id:'unassignedStops/'+calls.length})
-global.fetch=async(...args)=>{calls.push(args);return response(...args)}
-Object.assign(process.env,{SPOKE_API_KEY:'fake',SPOKE_API_BASE_URL:'http://127.0.0.1:1',SPOKE_WEBHOOK_SECRET:'fixture',SPOKE_PROVIDER_USER_IDS:'anchor',SPOKE_MAX_ATTEMPTS:'1'})
-async function req(name,method,body,id,store='surrey',query=''){
- const r=await handler(name)[method](new NextRequest('http://localhost/'+query,{method,body:body===undefined?undefined:JSON.stringify(body)}),{params:Promise.resolve({store,id})})
- return {code:r.status,data:r.headers.get('content-type')?.includes('json')?await r.json():await r.text()}
+const assert = require("node:assert/strict");
+const { PrismaClient } = require("@prisma/client");
+const url = new URL(process.env.DATABASE_URL);
+assert.equal(url.hostname, "127.0.0.1");
+assert.equal(url.username, "delivery_test");
+assert.equal(process.env.DIRECT_URL, process.env.DATABASE_URL);
+const db = (global.prisma = new PrismaClient());
+const { NextRequest } = require("next/server");
+const authPath = require.resolve("../src/lib/auth.ts");
+let user;
+require.cache[authPath] = {
+  id: authPath,
+  filename: authPath,
+  loaded: true,
+  exports: { auth: async () => (user ? { user } : null) },
+};
+const handler = (name) => require("../src/app/api/[store]/" + name + "/route.ts");
+const calls = [];
+let response = () => Response.json({ id: "unassignedStops/" + calls.length });
+global.fetch = async (...args) => {
+  calls.push(args);
+  return response(...args);
+};
+Object.assign(process.env, {
+  SPOKE_API_KEY: "fake",
+  SPOKE_API_BASE_URL: "http://127.0.0.1:1",
+  SPOKE_WEBHOOK_SECRET: "fixture",
+  SPOKE_PROVIDER_USER_IDS: "anchor",
+  SPOKE_MAX_ATTEMPTS: "1",
+});
+async function req(name, method, body, id, store = "surrey", query = "") {
+  const r = await handler(name)[method](
+    new NextRequest("http://localhost/" + query, {
+      method,
+      body: body === undefined ? undefined : JSON.stringify(body),
+    }),
+    { params: Promise.resolve({ store, id }) },
+  );
+  return {
+    code: r.status,
+    data: r.headers.get("content-type")?.includes("json") ? await r.json() : await r.text(),
+  };
 }
-async function main(){
- const constraints=await db.$queryRawUnsafe(`SELECT indexname FROM pg_indexes WHERE schemaname=current_schema() AND indexname='Order_recurringOrderId_scheduledDate_key'`)
- assert.equal(constraints.length,1,'M25 uniqueness')
- const bcrypt=require('bcryptjs')
- const passwordHash=await bcrypt.hash('fictional-demo',4)
- for(const [id,slug] of [['S','surrey'],['A','abbotsford']]){
-  await db.store.upsert({where:{id},create:{id,name:slug,slug},update:{}})
-  for(const key of ['admin'+id,'d'+id,'second'+id,...(id==='S'?['anchor']:[])]){
-   await db.user.upsert({where:{id:key},create:{id:key,name:key,email:key.toLowerCase()+'@example.invalid',storeId:id,passwordHash,role:key.startsWith('admin')?'PHARMACY_ADMIN':'DRIVER'},update:{}})
+async function main() {
+  const constraints = await db.$queryRawUnsafe(
+    `SELECT indexname FROM pg_indexes WHERE schemaname=current_schema() AND indexname='Order_recurringOrderId_scheduledDate_key'`,
+  );
+  assert.equal(constraints.length, 1, "M25 uniqueness");
+  const bcrypt = require("bcryptjs");
+  const passwordHash = await bcrypt.hash("fictional-demo", 4);
+  for (const [id, slug] of [
+    ["S", "surrey"],
+    ["A", "abbotsford"],
+  ]) {
+    await db.store.upsert({ where: { id }, create: { id, name: slug, slug }, update: {} });
+    for (const key of ["admin" + id, "d" + id, "second" + id, ...(id === "S" ? ["anchor"] : [])]) {
+      await db.user.upsert({
+        where: { id: key },
+        create: {
+          id: key,
+          name: key,
+          email: key.toLowerCase() + "@example.invalid",
+          storeId: id,
+          passwordHash,
+          role: key.startsWith("admin") ? "PHARMACY_ADMIN" : "DRIVER",
+        },
+        update: {},
+      });
+    }
+    await db.deliveryZone.upsert({
+      where: { id: "z" + id },
+      create: { id: "z" + id, storeId: id, name: "Test", price: 12 },
+      update: {},
+    });
   }
-  await db.deliveryZone.upsert({where:{id:'z'+id},create:{id:'z'+id,storeId:id,name:'Test',price:12},update:{}})
- }
-  const admin=await db.user.findUniqueOrThrow({where:{id:'adminS'}})
- const driver=await db.user.findUniqueOrThrow({where:{id:'dS'}})
- user=admin
- for(const [route,method] of [['patients','GET'],['orders','GET'],['zones','POST'],['invoices','POST'],['notifications','GET'],['recurring/generate','POST'],['users','POST']]){
-  const out=await req(route,method,undefined,undefined,'abbotsford')
-  assert.ok([401,403].includes(out.code),'C02 '+route+' '+out.code)
- }
- const created=await req('users','POST',{name:'Limited',email:crypto.randomUUID()+'@example.invalid',password:'fictional-demo',role:'PHARMACY_ADMIN'})
- assert.equal((await db.user.findUniqueOrThrow({where:{id:created.data.id}})).storeId,'S','C03')
- assert.equal((await req('users','PATCH',{userId:'adminA',password:'not-for-live'})).code,404)
- assert.equal((await db.user.update({where:{id:created.data.id},data:{isActive:false}})).authVersion,1,'H22')
- user=driver
- assert.equal((await req('orders','GET')).code,401,'C01')
- user=admin
- const clock=require('../src/lib/cron.ts')
- const {dayStart,dateKey,dayOfWeek}=clock.getVancouverDeliveryDateInfo()
- const profile={storeId:'A',deliveryZoneId:'zA',patientName:'Test profile',deliveryAddress:'Example',deliveryCity:'Example',deliveryPostalCode:'V1V 1V1',activeDays:JSON.stringify([dayOfWeek]),createdById:'adminA',isOnHold:true,holdEnd:new Date(0)}
- const other=await db.recurringOrder.create({data:profile})
- assert.equal((await req('recurring/generate','POST')).code,200)
- assert.equal((await db.recurringOrder.findUniqueOrThrow({where:{id:other.id}})).isOnHold,true,'H01')
- assert.equal(calls.length,0)
- assert.equal((await clock.purgeOldInvoicedOrders()).success,true,'M26')
-  const rid=crypto.randomUUID()
- const input={idempotencyKey:rid,deliveryZoneId:'zS',scheduledDate:dateKey,assignedDriverId:'dS',patientName:'Test '+rid,deliveryAddress:'Unit '+rid,deliveryCity:'Example',deliveryPostalCode:'V1V1V1'}
- const submit=x=>req('orders','POST',x)
- const races=await Promise.all([submit(input),submit({...input,idempotencyKey:crypto.randomUUID()})])
- assert.deepEqual(races.map(x=>x.code).sort(),[201,409],'H02 concurrent creation')
- const stop=races.find(x=>x.code===201).data
- assert.equal((await submit({...input,idempotencyKey:stop.idempotencyKey,assignedDriverId:'anchor'})).code,409,'H04 provider replay')
- assert.equal((await submit({...input,idempotencyKey:crypto.randomUUID(),isExternalProvider:true})).code,409,'H37')
- const patch=(id,revision,status,extra={})=>req('orders/[id]','PATCH',{revision,status,...extra},id)
- user={...driver,id:'secondS'}
- assert.equal((await patch(stop.id,0,'PICKED_UP')).code,404,'C01')
- user=driver
- const batch=(items,confirmPickup=false)=>req('orders/batch-deliver','POST',{items,confirmPickup})
- const items=[{id:stop.id,revision:0}]
- assert.equal((await batch(items)).code,409,'C06 pickup confirmation')
- assert.equal((await batch([...items,{id:'unavailable',revision:0}],true)).code,409)
- assert.equal((await patch(stop.id,0,'PICKED_UP')).code,200)
- assert.equal((await batch(items,true)).code,409,'C06 stale review')
- assert.equal((await patch(stop.id,1,'IN_TRANSIT')).code,200)
- assert.equal((await patch(stop.id,2,'FAILED',{failedReason:'Absent'})).code,200)
- assert.equal((await patch(stop.id,3,'IN_TRANSIT')).code,200)
- assert.equal((await patch(stop.id,4,'DELIVERED',{notes:'Confirmed'})).code,200)
- assert.equal((await db.order.findUnique({where:{id:stop.id}})).deliveryNote,'Confirmed','M04')
- assert.equal((await db.deliveryEvent.count({where:{orderId:stop.id}})),5)
- user=admin
- const fresh=async more=>(await submit({...input,deliveryAddress:crypto.randomUUID(),idempotencyKey:crypto.randomUUID(),...more})).data
- const unseen=await fresh(), reviewed=await fresh(), cancelled=await fresh(),future=await fresh({scheduledDate:require('../src/lib/vancouverDate.ts').addDaysToDateKey(dateKey,1)})
- await db.order.update({where:{id:cancelled.id},data:{status:'CANCELLED'}})
- user=driver
- assert.equal((await patch(cancelled.id,0,'PICKED_UP')).code,409,'C05')
- assert.equal((await patch(future.id,0,'PICKED_UP')).code,409,'H35')
- const selection=[{id:reviewed.id,revision:0}]
- assert.equal((await batch(selection,true)).code,200)
- assert.equal((await batch(selection,true)).code,200)
- assert.equal((await db.order.findUnique({where:{id:unseen.id}})).status,'ASSIGNED')
- user=admin
- assert.equal((await req('users','DELETE',{userId:'dS'})).code,409,'H21')
- const rec=await db.recurringOrder.create({data:{...profile,storeId:'S',deliveryZoneId:'zS',createdById:admin.id,assignedDriverId:driver.id,patientName:'Recurring '+rid,deliveryAddress:'Example '+rid,isOnHold:false,holdEnd:null}})
- const generate=()=>clock.generateRecurringOrders(new Date(),{storeId:'S',profileId:rec.id,runStallWatchdog:false})
- assert.equal((await generate()).created,1)
- const heldOrder=()=>db.order.findFirstOrThrow({where:{recurringOrderId:rec.id}})
- const hold=(remove,body)=>req('recurring/[id]/'+(remove?'unskip':'skip'),'POST',body,rec.id)
- await Promise.all([hold(false,{skipDate:dateKey,reason:'Away'}),hold(false,{scope:'WEEK'})])
- assert.equal((await heldOrder()).held,true,'C04')
- assert.equal((await heldOrder()).status,'CANCELLED')
- await hold(true,{skipDate:dateKey});await hold(true,{skipDate:dateKey})
- assert.equal(await db.recurringOrderSkip.count({where:{recurringOrderId:rec.id}}),1,'H23')
- const resume=await hold(true,{scope:'WEEK'})
- assert.equal(resume.code,409,'H05')
- assert.ok(resume.data.confirmTarget.includes(driver.name))
- assert.equal((await hold(true,{scope:'WEEK',confirmTarget:resume.data.confirmTarget})).code,200)
- assert.equal((await heldOrder()).status,'ASSIGNED')
- const staleLabels=await req('recurring/labels/assignments','PUT',{assignments:[{id:rec.id,sheets:['friday']}],versions:{[rec.id]:'stale'}})
- assert.equal(staleLabels.code,409,'M24')
- const reminder=await db.reminder.create({data:{storeId:'S',createdById:admin.id,note:'Fixture',remindOn:dayStart,repeatIntervalWeeks:2}})
- await Promise.all([1,2].map(()=>req('reminders/[id]','PATCH',{completed:true},reminder.id)))
- assert.equal(await db.reminder.count({where:{sourceReminderId:reminder.id}}),1,'M09')
-  const webhook=require('../src/app/api/spoke/webhook/route.ts')
- const signed=async(type,data,createdAt)=>{
-  const body=JSON.stringify({type,data,createdAt})
-  const signature=require('node:crypto').createHmac('sha256','fixture').update(body).digest('hex')
-  return webhook.POST(new NextRequest('http://localhost/api/spoke/webhook',{method:'POST',body,headers:{'spoke-signature':'sha256='+signature}}))
- }
- const anchorKey=crypto.randomUUID()
- const stopId='unassignedStops/'+anchorKey
- response=()=>Response.json({id:stopId,trackingLink:'https://track.example.invalid/start'})
- await fresh({assignedDriverId:'anchor',idempotencyKey:anchorKey})
- const courier=()=>db.externalDispatch.findUniqueOrThrow({where:{idempotencyKey:anchorKey}})
- assert.equal((await courier()).trackingLink,'https://track.example.invalid/start','H10')
- const routed='plans/route/stops/'+anchorKey
- const ev={id:routed,orderInfo:{sellerOrderId:anchorKey}}
- await signed('stop.allocated',ev)
- assert.equal((await courier()).spokeStopId,routed)
- const delivered={...ev,deliveryInfo:{succeeded:true}}
- await signed('stop.attempted_delivery',delivered,'2026-11-04T12:00:00Z')
- await signed('stop.attempted_delivery',delivered,'2026-11-04T12:00:00Z')
- await signed('stop.tracking_link_added',{id:stopId,trackingLink:'https://track.example.invalid/late'})
- const final=await courier()
- assert.equal(final.trackingLink,'https://track.example.invalid/late')
- assert.equal(final.status,'DELIVERED')
- assert.equal(final.spokeStopId,routed)
- assert.equal(final.deliveredAt.toISOString(),'2026-11-04T12:00:00.000Z','H13')
- const oldInbox=await db.spokeInbox.count({where:{state:'PENDING'}})
- await signed('stop.allocated',{id:'missing-'+rid})
- assert.equal(await db.spokeInbox.count({where:{state:'PENDING'}}),oldInbox+1,'H09')
- const {dispatchProblem}=require('../src/lib/reconcile.ts')
- const noon=new Date('2026-12-12T20:00:00Z')
- const aging={...final,status:'SUBMITTED',scheduledDate:new Date('2026-12-12'),submittedAt:new Date(+noon-3600000)}
- assert.match(dispatchProblem(aging,noon),/60 minutes/,'H12')
- assert.match(dispatchProblem(aging,new Date('2026-12-13T04:00:00Z')),/close/)
- const notice=await db.notification.create({data:{storeId:'S',type:'SPOKE_DISPATCH_STALLED',incidentKey:rid,message:'Unresolved fixture'}})
- await db.notification.createMany({data:Array.from({length:55},()=>({storeId:'S',type:'ORDER_PICKED_UP',message:'Test'}))})
- assert.ok((await req('notifications','GET')).data.some(n=>n.id===notice.id),'H31')
- const retryKey=crypto.randomUUID()
- const copy={...final,id:undefined,occurrenceId:undefined,deliveryAddress:crypto.randomUUID(),idempotencyKey:retryKey,spokeStopId:null,unassignedId:null,aliases:[],status:'DISPATCH_FAILED',resolvedAt:null}
- await db.externalDispatch.create({data:copy})
- const before=calls.length
- response=async()=>{await new Promise(resolve=>setTimeout(resolve,50));return Response.json({id:'unassignedStops/'+retryKey})}
- const retryId=(await db.externalDispatch.findUniqueOrThrow({where:{idempotencyKey:retryKey}})).id
- await Promise.all([1,2].map(()=>req('external-dispatches/[id]/retry','POST',{},retryId)))
- assert.equal(calls.length,before+1,'H08')
-  await require('../src/lib/reconcile.ts').sweep()
- assert.equal((await courier()).status,'DELIVERED')
-  const preview=(driverId,start=dateKey,store='surrey')=>req('invoices/preview','GET',undefined,undefined,store,'?start='+start+'&end='+start+'&driverId='+driverId)
- const issue=(driverId,digest,start=dateKey,store='surrey')=>req('invoices','POST',{periodStart:start,periodEnd:start,driverId,digest},undefined,store)
- const stale=await preview('dS')
- const late=await fresh()
- await db.order.update({where:{id:late.id},data:{status:'FAILED',failedReason:'No answer',completedAt:new Date()}})
- assert.equal((await issue('dS',stale.data.digest)).code,409,'H18')
- assert.equal((await req('zones','POST',{name:rid,price:0.105})).code,400,'M08')
- const clean=await preview('dS')
- assert.ok(clean.data.orders.some(o=>o.status==='FAILED'))
- assert.equal(clean.data.orders.filter(o=>o.id===stop.id).length,1,'One charge after reattempt')
- const legacy={...profile,storeId:'A',deliveryZoneId:'zA',createdById:'adminA',assignedDriverId:'dA',patientName:'Historical '+rid,deliveryAddress:rid,status:'DELIVERED',deliveryZoneName:'Test',priceAtCreation:12,completedAt:new Date('2024-01-02'),scheduledDate:new Date('2024-01-02')}
- delete legacy.activeDays;delete legacy.holdEnd;delete legacy.isOnHold
- const old=await db.order.create({data:legacy})
- user={...admin,storeId:null}
- const otherPreview=await preview('dA','2024-01-02','abbotsford')
- const [invoiceS,invoiceA]=await Promise.all([issue('dS',clean.data.digest),issue('dA',otherPreview.data.digest,'2024-01-02','abbotsford')])
- assert.equal(invoiceS.code,201);assert.equal(invoiceA.code,201)
- assert.notEqual(invoiceS.data.invoiceNumber,invoiceA.data.invoiceNumber,'H16')
- assert.equal(invoiceS.data.status,'FINALIZED','M27')
- assert.equal(invoiceA.data.totalCents,1200)
- assert.equal((await issue('dS',clean.data.digest)).data.id,invoiceS.data.id)
- user=driver
- assert.equal((await patch(late.id,2,'IN_TRANSIT')).code,409,'H17 billed')
- user=admin
- const correction={requestKey:crypto.randomUUID(),amount:-1.05,reason:'Test credit'}
- const correct=()=>req('invoices/[id]/adjustments','POST',correction,invoiceS.data.id)
- assert.equal((await correct()).data.id,(await correct()).data.id)
- const userA=await db.user.findUniqueOrThrow({where:{id:'adminA'}})
- user=userA
- const pdf=()=>req('invoices/[id]/pdf','GET',undefined,invoiceA.data.id,'abbotsford')
- assert.ok((await pdf()).data.startsWith('%PDF'))
- const attempt=await clock.purgeOldInvoicedOrders()
- assert.equal(attempt.success,true)
- assert.equal(await db.order.findUnique({where:{id:old.id}}),null)
- const retained=await db.invoiceLineItem.findMany({where:{invoiceId:invoiceA.data.id}})
- assert.equal(retained.length,1,'C07');assert.equal(retained[0].amountCents,1200)
- assert.equal(retained[0].orderId,null)
- assert.ok((await pdf()).data.startsWith('%PDF'))
- user=admin
- const nextInput=(overrides)=>({...input,idempotencyKey:crypto.randomUUID(),...overrides})
- assert.equal((await submit(nextInput({scheduledDate:'2027-02-29'}))).code,400,'M06')
- assert.equal((await submit(nextInput({reviewedPrice:17}))).code,409,'H28 price')
- const addresses=require('../src/lib/patientAddressRecords.ts')
- const savedPatient=await db.patient.create({data:{name:rid,address:'First',city:'Example',postalCode:'V1V1V1',storeId:'S'}})
- const addDefault=address=>db.$transaction(tx=>addresses.createOrReuseSavedAddress(tx,savedPatient.id,{address,city:'Example',postalCode:'V1V1V1'},{isDefault:true}))
- const [firstSaved]=await Promise.all([addDefault('First'),addDefault('Second')])
- assert.equal(await db.address.count({where:{patientId:savedPatient.id,isDefault:true}}),1,'H27')
- assert.equal((await submit(nextInput({patientId:savedPatient.id,deliveryAddressId:firstSaved.id}))).code,409,'H28 address')
- const inactive=await db.deliveryZone.create({data:{storeId:'S',name:'Disabled '+rid,price:12,isActive:false}})
- assert.equal((await submit(nextInput({deliveryZoneId:inactive.id}))).code,400,'M07')
- const page=require('../src/lib/orderPage.ts')
- assert.equal(page.orderPageLimit('9000000'),200)
- const pageMark=page.orderCursor({...stop,externalDispatchId:null})
- assert.equal(await db.order.count({where:{AND:[{id:stop.id},page.afterOrderCursor(pageMark,false)]}}),0,'H34 cursor excludes boundary')
- assert.deepEqual(page.afterOrderCursor('garbage',true),{})
- // CHECKS
- console.log('PostgreSQL route checks passed')
+  const admin = await db.user.findUniqueOrThrow({ where: { id: "adminS" } });
+  const driver = await db.user.findUniqueOrThrow({ where: { id: "dS" } });
+  user = admin;
+  for (const [route, method] of [
+    ["patients", "GET"],
+    ["orders", "GET"],
+    ["zones", "POST"],
+    ["invoices", "POST"],
+    ["notifications", "GET"],
+    ["recurring/generate", "POST"],
+    ["users", "POST"],
+  ]) {
+    const out = await req(route, method, undefined, undefined, "abbotsford");
+    assert.ok([401, 403].includes(out.code), "C02 " + route + " " + out.code);
+  }
+  const created = await req("users", "POST", {
+    name: "Limited",
+    email: crypto.randomUUID() + "@example.invalid",
+    password: "fictional-demo",
+    role: "PHARMACY_ADMIN",
+  });
+  assert.equal((await db.user.findUniqueOrThrow({ where: { id: created.data.id } })).storeId, "S", "C03");
+  assert.equal((await req("users", "PATCH", { userId: "adminA", password: "not-for-live" })).code, 404);
+  assert.equal(
+    (await db.user.update({ where: { id: created.data.id }, data: { isActive: false } })).authVersion,
+    1,
+    "H22",
+  );
+  user = driver;
+  assert.equal((await req("orders", "GET")).code, 401, "C01");
+  user = admin;
+  const clock = require("../src/lib/cron.ts");
+  const { dayStart, dateKey, dayOfWeek } = clock.getVancouverDeliveryDateInfo();
+  const profile = {
+    storeId: "A",
+    deliveryZoneId: "zA",
+    patientName: "Test profile",
+    deliveryAddress: "Example",
+    deliveryCity: "Example",
+    deliveryPostalCode: "V1V 1V1",
+    activeDays: JSON.stringify([dayOfWeek]),
+    createdById: "adminA",
+    isOnHold: true,
+    holdEnd: new Date(0),
+  };
+  const other = await db.recurringOrder.create({ data: profile });
+  assert.equal((await req("recurring/generate", "POST")).code, 200);
+  assert.equal(
+    (await db.recurringOrder.findUniqueOrThrow({ where: { id: other.id } })).isOnHold,
+    true,
+    "H01",
+  );
+  assert.equal(calls.length, 0);
+  assert.equal((await clock.purgeOldInvoicedOrders()).success, true, "M26");
+  const rid = crypto.randomUUID();
+  const input = {
+    idempotencyKey: rid,
+    deliveryZoneId: "zS",
+    scheduledDate: dateKey,
+    assignedDriverId: "dS",
+    patientName: "Test " + rid,
+    deliveryAddress: "Unit " + rid,
+    deliveryCity: "Example",
+    deliveryPostalCode: "V1V1V1",
+  };
+  const submit = (x) => req("orders", "POST", x);
+  const races = await Promise.all([submit(input), submit({ ...input, idempotencyKey: crypto.randomUUID() })]);
+  assert.deepEqual(races.map((x) => x.code).sort(), [201, 409], "H02 concurrent creation");
+  const stop = races.find((x) => x.code === 201).data;
+  assert.equal(
+    (await submit({ ...input, idempotencyKey: stop.idempotencyKey, assignedDriverId: "anchor" })).code,
+    409,
+    "H04 provider replay",
+  );
+  assert.equal(
+    (await submit({ ...input, idempotencyKey: crypto.randomUUID(), isExternalProvider: true })).code,
+    409,
+    "H37",
+  );
+  const patch = (id, revision, status, extra = {}) =>
+    req("orders/[id]", "PATCH", { revision, status, ...extra }, id);
+  user = { ...driver, id: "secondS" };
+  assert.equal((await patch(stop.id, 0, "PICKED_UP")).code, 404, "C01");
+  user = driver;
+  const batch = (items, confirmPickup = false) =>
+    req("orders/batch-deliver", "POST", { items, confirmPickup });
+  const items = [{ id: stop.id, revision: 0 }];
+  assert.equal((await batch(items)).code, 409, "C06 pickup confirmation");
+  assert.equal((await batch([...items, { id: "unavailable", revision: 0 }], true)).code, 409);
+  assert.equal((await patch(stop.id, 0, "PICKED_UP")).code, 200);
+  assert.equal((await batch(items, true)).code, 409, "C06 stale review");
+  assert.equal((await patch(stop.id, 1, "IN_TRANSIT")).code, 200);
+  assert.equal((await patch(stop.id, 2, "FAILED", { failedReason: "Absent" })).code, 200);
+  assert.equal((await patch(stop.id, 3, "IN_TRANSIT")).code, 200);
+  assert.equal((await patch(stop.id, 4, "DELIVERED", { notes: "Confirmed" })).code, 200);
+  assert.equal((await db.order.findUnique({ where: { id: stop.id } })).deliveryNote, "Confirmed", "M04");
+  assert.equal(await db.deliveryEvent.count({ where: { orderId: stop.id } }), 5);
+  user = admin;
+  const fresh = async (more) =>
+    (
+      await submit({
+        ...input,
+        deliveryAddress: crypto.randomUUID(),
+        idempotencyKey: crypto.randomUUID(),
+        ...more,
+      })
+    ).data;
+  const unseen = await fresh(),
+    reviewed = await fresh(),
+    cancelled = await fresh(),
+    future = await fresh({
+      scheduledDate: require("../src/lib/vancouverDate.ts").addDaysToDateKey(dateKey, 1),
+    });
+  await db.order.update({ where: { id: cancelled.id }, data: { status: "CANCELLED" } });
+  user = driver;
+  assert.equal((await patch(cancelled.id, 0, "PICKED_UP")).code, 409, "C05");
+  assert.equal((await patch(future.id, 0, "PICKED_UP")).code, 409, "H35");
+  const selection = [{ id: reviewed.id, revision: 0 }];
+  assert.equal((await batch(selection, true)).code, 200);
+  assert.equal((await batch(selection, true)).code, 200);
+  assert.equal((await db.order.findUnique({ where: { id: unseen.id } })).status, "ASSIGNED");
+  user = admin;
+  assert.equal((await req("users", "DELETE", { userId: "dS" })).code, 409, "H21");
+  const rec = await db.recurringOrder.create({
+    data: {
+      ...profile,
+      storeId: "S",
+      deliveryZoneId: "zS",
+      createdById: admin.id,
+      assignedDriverId: driver.id,
+      patientName: "Recurring " + rid,
+      deliveryAddress: "Example " + rid,
+      isOnHold: false,
+      holdEnd: null,
+    },
+  });
+  const generate = () =>
+    clock.generateRecurringOrders(new Date(), { storeId: "S", profileId: rec.id, runStallWatchdog: false });
+  assert.equal((await generate()).created, 1);
+  const heldOrder = () => db.order.findFirstOrThrow({ where: { recurringOrderId: rec.id } });
+  const hold = (remove, body) => req("recurring/[id]/" + (remove ? "unskip" : "skip"), "POST", body, rec.id);
+  await Promise.all([hold(false, { skipDate: dateKey, reason: "Away" }), hold(false, { scope: "WEEK" })]);
+  assert.equal((await heldOrder()).held, true, "C04");
+  assert.equal((await heldOrder()).status, "CANCELLED");
+  await hold(true, { skipDate: dateKey });
+  await hold(true, { skipDate: dateKey });
+  assert.equal(await db.recurringOrderSkip.count({ where: { recurringOrderId: rec.id } }), 1, "H23");
+  const resume = await hold(true, { scope: "WEEK" });
+  assert.equal(resume.code, 409, "H05");
+  assert.ok(resume.data.confirmTarget.includes(driver.name));
+  assert.equal((await hold(true, { scope: "WEEK", confirmTarget: resume.data.confirmTarget })).code, 200);
+  assert.equal((await heldOrder()).status, "ASSIGNED");
+  const staleLabels = await req("recurring/labels/assignments", "PUT", {
+    assignments: [{ id: rec.id, sheets: ["friday"] }],
+    versions: { [rec.id]: "stale" },
+  });
+  assert.equal(staleLabels.code, 409, "M24");
+  const reminder = await db.reminder.create({
+    data: {
+      storeId: "S",
+      createdById: admin.id,
+      note: "Fixture",
+      remindOn: dayStart,
+      repeatIntervalWeeks: 2,
+    },
+  });
+  await Promise.all([1, 2].map(() => req("reminders/[id]", "PATCH", { completed: true }, reminder.id)));
+  assert.equal(await db.reminder.count({ where: { sourceReminderId: reminder.id } }), 1, "M09");
+  const webhook = require("../src/app/api/spoke/webhook/route.ts");
+  const signed = async (type, data, createdAt) => {
+    const body = JSON.stringify({ type, data, createdAt });
+    const signature = require("node:crypto").createHmac("sha256", "fixture").update(body).digest("hex");
+    return webhook.POST(
+      new NextRequest("http://localhost/api/spoke/webhook", {
+        method: "POST",
+        body,
+        headers: { "spoke-signature": "sha256=" + signature },
+      }),
+    );
+  };
+  const anchorKey = crypto.randomUUID();
+  const stopId = "unassignedStops/" + anchorKey;
+  response = () => Response.json({ id: stopId, trackingLink: "https://track.example.invalid/start" });
+  await fresh({ assignedDriverId: "anchor", idempotencyKey: anchorKey });
+  const courier = () => db.externalDispatch.findUniqueOrThrow({ where: { idempotencyKey: anchorKey } });
+  assert.equal((await courier()).trackingLink, "https://track.example.invalid/start", "H10");
+  const routed = "plans/route/stops/" + anchorKey;
+  const ev = { id: routed, orderInfo: { sellerOrderId: anchorKey } };
+  await signed("stop.allocated", ev);
+  assert.equal((await courier()).spokeStopId, routed);
+  const delivered = { ...ev, deliveryInfo: { succeeded: true } };
+  await signed("stop.attempted_delivery", delivered, "2026-11-04T12:00:00Z");
+  await signed("stop.attempted_delivery", delivered, "2026-11-04T12:00:00Z");
+  await signed("stop.tracking_link_added", {
+    id: stopId,
+    trackingLink: "https://track.example.invalid/late",
+  });
+  const final = await courier();
+  assert.equal(final.trackingLink, "https://track.example.invalid/late");
+  assert.equal(final.status, "DELIVERED");
+  assert.equal(final.spokeStopId, routed);
+  assert.equal(final.deliveredAt.toISOString(), "2026-11-04T12:00:00.000Z", "H13");
+  const oldInbox = await db.spokeInbox.count({ where: { state: "PENDING" } });
+  await signed("stop.allocated", { id: "missing-" + rid });
+  assert.equal(await db.spokeInbox.count({ where: { state: "PENDING" } }), oldInbox + 1, "H09");
+  const { dispatchProblem } = require("../src/lib/reconcile.ts");
+  const noon = new Date("2026-12-12T20:00:00Z");
+  const aging = {
+    ...final,
+    status: "SUBMITTED",
+    scheduledDate: new Date("2026-12-12"),
+    submittedAt: new Date(+noon - 3600000),
+  };
+  assert.match(dispatchProblem(aging, noon), /60 minutes/, "H12");
+  assert.match(dispatchProblem(aging, new Date("2026-12-13T04:00:00Z")), /close/);
+  const notice = await db.notification.create({
+    data: { storeId: "S", type: "SPOKE_DISPATCH_STALLED", incidentKey: rid, message: "Unresolved fixture" },
+  });
+  await db.notification.createMany({
+    data: Array.from({ length: 55 }, () => ({ storeId: "S", type: "ORDER_PICKED_UP", message: "Test" })),
+  });
+  assert.ok(
+    (await req("notifications", "GET")).data.some((n) => n.id === notice.id),
+    "H31",
+  );
+  const retryKey = crypto.randomUUID();
+  const copy = {
+    ...final,
+    id: undefined,
+    occurrenceId: undefined,
+    deliveryAddress: crypto.randomUUID(),
+    idempotencyKey: retryKey,
+    spokeStopId: null,
+    unassignedId: null,
+    aliases: [],
+    status: "DISPATCH_FAILED",
+    resolvedAt: null,
+  };
+  await db.externalDispatch.create({ data: copy });
+  const before = calls.length;
+  response = async () => {
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    return Response.json({ id: "unassignedStops/" + retryKey });
+  };
+  const retryId = (await db.externalDispatch.findUniqueOrThrow({ where: { idempotencyKey: retryKey } })).id;
+  await Promise.all([1, 2].map(() => req("external-dispatches/[id]/retry", "POST", {}, retryId)));
+  assert.equal(calls.length, before + 1, "H08");
+  await require("../src/lib/reconcile.ts").sweep();
+  assert.equal((await courier()).status, "DELIVERED");
+  const preview = (driverId, start = dateKey, store = "surrey") =>
+    req(
+      "invoices/preview",
+      "GET",
+      undefined,
+      undefined,
+      store,
+      "?start=" + start + "&end=" + start + "&driverId=" + driverId,
+    );
+  const issue = (driverId, digest, start = dateKey, store = "surrey") =>
+    req("invoices", "POST", { periodStart: start, periodEnd: start, driverId, digest }, undefined, store);
+  const stale = await preview("dS");
+  const late = await fresh();
+  await db.order.update({
+    where: { id: late.id },
+    data: { status: "FAILED", failedReason: "No answer", completedAt: new Date() },
+  });
+  assert.equal((await issue("dS", stale.data.digest)).code, 409, "H18");
+  assert.equal((await req("zones", "POST", { name: rid, price: 0.105 })).code, 400, "M08");
+  const clean = await preview("dS");
+  assert.ok(clean.data.orders.some((o) => o.status === "FAILED"));
+  assert.equal(clean.data.orders.filter((o) => o.id === stop.id).length, 1, "One charge after reattempt");
+  const legacy = {
+    ...profile,
+    storeId: "A",
+    deliveryZoneId: "zA",
+    createdById: "adminA",
+    assignedDriverId: "dA",
+    patientName: "Historical " + rid,
+    deliveryAddress: rid,
+    status: "DELIVERED",
+    deliveryZoneName: "Test",
+    priceAtCreation: 12,
+    completedAt: new Date("2024-01-02"),
+    scheduledDate: new Date("2024-01-02"),
+  };
+  delete legacy.activeDays;
+  delete legacy.holdEnd;
+  delete legacy.isOnHold;
+  const old = await db.order.create({ data: legacy });
+  user = { ...admin, storeId: null };
+  const otherPreview = await preview("dA", "2024-01-02", "abbotsford");
+  const [invoiceS, invoiceA] = await Promise.all([
+    issue("dS", clean.data.digest),
+    issue("dA", otherPreview.data.digest, "2024-01-02", "abbotsford"),
+  ]);
+  assert.equal(invoiceS.code, 201);
+  assert.equal(invoiceA.code, 201);
+  assert.notEqual(invoiceS.data.invoiceNumber, invoiceA.data.invoiceNumber, "H16");
+  assert.equal(invoiceS.data.status, "FINALIZED", "M27");
+  assert.equal(invoiceA.data.totalCents, 1200);
+  assert.equal((await issue("dS", clean.data.digest)).data.id, invoiceS.data.id);
+  user = driver;
+  assert.equal((await patch(late.id, 2, "IN_TRANSIT")).code, 409, "H17 billed");
+  user = admin;
+  const correction = { requestKey: crypto.randomUUID(), amount: -1.05, reason: "Test credit" };
+  const correct = () => req("invoices/[id]/adjustments", "POST", correction, invoiceS.data.id);
+  assert.equal((await correct()).data.id, (await correct()).data.id);
+  const userA = await db.user.findUniqueOrThrow({ where: { id: "adminA" } });
+  user = userA;
+  const pdf = () => req("invoices/[id]/pdf", "GET", undefined, invoiceA.data.id, "abbotsford");
+  assert.ok((await pdf()).data.startsWith("%PDF"));
+  const attempt = await clock.purgeOldInvoicedOrders();
+  assert.equal(attempt.success, true);
+  assert.equal(await db.order.findUnique({ where: { id: old.id } }), null);
+  const retained = await db.invoiceLineItem.findMany({ where: { invoiceId: invoiceA.data.id } });
+  assert.equal(retained.length, 1, "C07");
+  assert.equal(retained[0].amountCents, 1200);
+  assert.equal(retained[0].orderId, null);
+  assert.ok((await pdf()).data.startsWith("%PDF"));
+  user = admin;
+  const nextInput = (overrides) => ({ ...input, idempotencyKey: crypto.randomUUID(), ...overrides });
+  assert.equal((await submit(nextInput({ scheduledDate: "2027-02-29" }))).code, 400, "M06");
+  assert.equal((await submit(nextInput({ reviewedPrice: 17 }))).code, 409, "H28 price");
+  const addresses = require("../src/lib/patientAddressRecords.ts");
+  const savedPatient = await db.patient.create({
+    data: { name: rid, address: "First", city: "Example", postalCode: "V1V1V1", storeId: "S" },
+  });
+  const addDefault = (address) =>
+    db.$transaction((tx) =>
+      addresses.createOrReuseSavedAddress(
+        tx,
+        savedPatient.id,
+        { address, city: "Example", postalCode: "V1V1V1" },
+        { isDefault: true },
+      ),
+    );
+  const [firstSaved] = await Promise.all([addDefault("First"), addDefault("Second")]);
+  assert.equal(await db.address.count({ where: { patientId: savedPatient.id, isDefault: true } }), 1, "H27");
+  assert.equal(
+    (await submit(nextInput({ patientId: savedPatient.id, deliveryAddressId: firstSaved.id }))).code,
+    409,
+    "H28 address",
+  );
+  const inactive = await db.deliveryZone.create({
+    data: { storeId: "S", name: "Disabled " + rid, price: 12, isActive: false },
+  });
+  assert.equal((await submit(nextInput({ deliveryZoneId: inactive.id }))).code, 400, "M07");
+  const page = require("../src/lib/orderPage.ts");
+  assert.equal(page.orderPageLimit("9000000"), 200);
+  const pageMark = page.orderCursor({ ...stop, externalDispatchId: null });
+  assert.equal(
+    await db.order.count({ where: { AND: [{ id: stop.id }, page.afterOrderCursor(pageMark, false)] } }),
+    0,
+    "H34 cursor excludes boundary",
+  );
+  assert.deepEqual(page.afterOrderCursor("garbage", true), {});
+  const current = await heldOrder();
+  user = driver;
+  assert.equal((await patch(current.id, current.revision, "PICKED_UP")).code, 200);
+  user = admin;
+  await hold(false, { skipDate: dateKey, reason: "Review custody" });
+  const physical = await heldOrder();
+  assert.ok(physical.held && physical.status === "PICKED_UP", "C04 collected stays visible");
+  assert.equal((await hold(true, { skipDate: dateKey })).code, 409);
+  const incident = await db.notification.findUniqueOrThrow({
+    where: { incidentKey: "hold:S:" + physical.id },
+  });
+  const act = (action, revision, more = {}) =>
+    req("notifications/[id]", "PATCH", { action, revision, confirmed: true, ...more }, incident.id);
+  assert.equal((await act("claim")).code, 200);
+  assert.equal((await act("claim")).code, 409, "H31 stale claim");
+  assert.equal((await act("return", physical.revision - 1)).code, 409);
+  assert.equal((await act("return", physical.revision)).code, 200);
+  const resumeAfterReturn = await hold(true, { skipDate: dateKey });
+  assert.ok(resumeAfterReturn.data.confirmTarget.includes("dS"));
+  await hold(true, { skipDate: dateKey, confirmTarget: resumeAfterReturn.data.confirmTarget });
+  assert.equal((await heldOrder()).status, "ASSIGNED");
+  const anchorRecord = await db.recurringOrder.create({
+    data: {
+      ...profile,
+      storeId: "S",
+      deliveryZoneId: "zS",
+      createdById: admin.id,
+      assignedDriverId: "anchor",
+      patientName: "Anchor " + rid,
+      deliveryAddress: "Parcel " + rid,
+      isOnHold: false,
+      holdEnd: null,
+    },
+  });
+  response = () => Response.json({ id: "unassignedStops/" + crypto.randomUUID() });
+  const runAnchor = () =>
+    clock.generateRecurringOrders(new Date(), {
+      storeId: "S",
+      profileId: anchorRecord.id,
+      runStallWatchdog: false,
+    });
+  const anchorHold = (remove, confirmTarget) =>
+    req(
+      "recurring/[id]/" + (remove ? "unskip" : "skip"),
+      "POST",
+      { skipDate: dateKey, reason: "Anchor withdrawal", confirmTarget },
+      anchorRecord.id,
+    );
+  assert.equal((await runAnchor()).created, 1);
+  await anchorHold(false);
+  const heldAnchor = await db.externalDispatch.findFirstOrThrow({ where: { profileId: anchorRecord.id } });
+  assert.equal(heldAnchor.holdState, "WITHDRAWAL_REQUESTED");
+  assert.equal((await anchorHold(true)).code, 409);
+  const { checkStop } = require("../src/lib/reconcile.ts");
+  assert.equal(await checkStop(heldAnchor), true, "verified withdrawal");
+  const afterWithdrawal = await anchorHold(true);
+  assert.ok(afterWithdrawal.data.confirmTarget.includes("Anchor"));
+  assert.equal((await anchorHold(true, afterWithdrawal.data.confirmTarget)).code, 200);
+  await runAnchor();
+  const postResume = await db.externalDispatch.findMany({ where: { profileId: anchorRecord.id } });
+  assert.deepEqual(
+    postResume.map((d) => d.status).sort(),
+    ["CANCELLED", "SUBMITTED"],
+    "H05 original seller key remains closed",
+  );
+  const active = postResume.find((x) => x.status === "SUBMITTED");
+  await db.externalDispatch.update({
+    where: { id: active.id },
+    data: { needsReview: true, status: "CANCELLED", workflowStep: "CANCEL_CLEANUP_FAILED" },
+  });
+  const another = {
+    ...nextInput({
+      patientName: anchorRecord.patientName,
+      deliveryAddress: anchorRecord.deliveryAddress,
+      deliveryPostalCode: anchorRecord.deliveryPostalCode,
+      allowDuplicate: true,
+    }),
+  };
+  assert.equal((await submit(another)).code, 409, "H11 ambiguous withdrawal cannot be overridden");
+  const version = async () => (await req("delivery-version", "GET")).data.version;
+  user = driver;
+  const beforeUpdate = await version();
+  user = admin;
+  const beforeAdmin = await version();
+  const reassignment = await patch(unseen.id, 0, "ASSIGNED", { assignedDriverId: "secondS" });
+  assert.equal(reassignment.code, 200);
+  assert.notEqual(await version(), beforeAdmin);
+  user = driver;
+  assert.notEqual(await version(), beforeUpdate, "M22 previous driver sees handoff");
+  assert.equal((await req("delivery-version", "GET", undefined, undefined, "abbotsford")).code, 403);
+  user = admin;
+  const feed = await req("notifications", "GET", undefined, undefined, "surrey", "?feed=1");
+  assert.ok(feed.data.total >= 1);
+  assert.ok(feed.data.items.length <= 100);
+  const previous = await db.order.findUniqueOrThrow({ where: { id: late.id } });
+  const restart = await patch(previous.id, previous.revision, "ASSIGNED", {
+    assignedDriverId: "dS",
+    restart: true,
+  });
+  assert.equal(restart.code, 200, "H20 approved retry");
+  assert.equal(
+    (await db.order.findUniqueOrThrow({ where: { priorOrderId: previous.id } })).isInvoiced,
+    false,
+  );
+  assert.equal((await db.order.findUniqueOrThrow({ where: { id: previous.id } })).isInvoiced, true);
+  // CHECKS
+  console.log("PostgreSQL route checks passed");
 }
-main().catch(e=>{console.error(e);process.exitCode=1}).finally(()=>db.$disconnect())
+main()
+  .catch((e) => {
+    console.error(e);
+    process.exitCode = 1;
+  })
+  .finally(() => db.$disconnect());

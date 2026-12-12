@@ -14,7 +14,8 @@ export interface CreateOrderInput {
   deliveryPostalCode: string;
   deliveryAddressId: string | null;
   saveAddressToPatient: boolean;
-  deliveryZoneId: string;reviewedPrice?:number;
+  deliveryZoneId: string;
+  reviewedPrice?: number;
   assignedDriverId: string | null;
   instructions: string;
   scheduledDate: string;
@@ -70,7 +71,8 @@ export function useCreateOrder(storeSlug: string, { todayKey }: { todayKey: stri
             deliveryPostalCode: input.deliveryPostalCode,
             deliveryAddressId: input.deliveryAddressId ?? undefined,
             saveAddressToPatient: input.saveAddressToPatient,
-            deliveryZoneId: input.deliveryZoneId,reviewedPrice:input.reviewedPrice,
+            deliveryZoneId: input.deliveryZoneId,
+            reviewedPrice: input.reviewedPrice,
             assignedDriverId: input.assignedDriverId ?? undefined,
             instructions: input.instructions,
             scheduledDate: input.scheduledDate,
@@ -83,7 +85,7 @@ export function useCreateOrder(storeSlug: string, { todayKey }: { todayKey: stri
           // so, and that it can still be cancelled. The toast outlives the
           // navigation (ToastProvider sits in the root layout).
           const saved = await res.json().catch(() => null);
-          if(!saved)throw Error("Submission could not be confirmed. Check Orders.");
+          if (!saved) throw Error("Submission could not be confirmed. Check Orders.");
           const heldMessage = heldOrderToastMessage(saved, input.scheduledDate, todayKey);
           if (heldMessage) toast.success(heldMessage);
           // Deliberately keep loading/inFlight set: navigation to the orders
@@ -121,7 +123,7 @@ export function useCreateOrder(storeSlug: string, { todayKey }: { todayKey: stri
       inFlight.current = false;
       setLoading(false);
     },
-    [storeSlug, router, toast, todayKey]
+    [storeSlug, router, toast, todayKey],
   );
 
   return { submit, loading, error, duplicate, clearDuplicate };

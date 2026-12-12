@@ -4,16 +4,7 @@ import { useRouter } from "next/navigation";
 import { useId, useMemo, useRef, useState, useSyncExternalStore, useTransition } from "react";
 import Modal from "@/components/ui/Modal";
 import { useConfirm } from "@/components/ui/DialogsProvider";
-import {
-  button,
-  card,
-  cn,
-  emptyState,
-  input,
-  linkButton,
-  mutedText,
-  sectionTitle,
-} from "@/lib/portalStyles";
+import { button, card, cn, emptyState, input, linkButton, mutedText, sectionTitle } from "@/lib/portalStyles";
 import { BANNER_CLASSES, toneBadgeClasses } from "@/lib/statusTheme";
 import {
   LABEL_SHEETS,
@@ -39,7 +30,7 @@ import {
 
 // What the card and its Rearrange panel need from each recurring profile.
 interface LabelSheetOrder {
-  revision?:string;
+  revision?: string;
   id: string;
   patientName: string;
   deliveryAddress: string;
@@ -54,7 +45,11 @@ interface LabelSheetOrder {
 // while hydrating). Nothing ever changes it, so there is nothing to subscribe to.
 const noSubscription = () => () => {};
 function useHydrated() {
-  return useSyncExternalStore(noSubscription, () => true, () => false);
+  return useSyncExternalStore(
+    noSubscription,
+    () => true,
+    () => false,
+  );
 }
 
 // Preset delivery labels on Avery 5160 sheets: one button for the daily
@@ -78,7 +73,7 @@ export default function RecurringLabelSheets({
   // Moved or given an extra sheet: either way not just on their usual sheet.
   const rearrangedCount = useMemo(
     () => orders.filter((order) => order.isActive !== false && isLabelSheetMoved(order)).length,
-    [orders]
+    [orders],
   );
   const [pending, setPending] = useState<LabelSheet | null>(null);
   const [error, setError] = useState("");
@@ -143,7 +138,7 @@ export default function RecurringLabelSheets({
       setError(
         updated > 0
           ? `Saved label changes for ${peopleCount(updated)}. ${notChanged}`
-          : `No label changes were saved. ${notChanged}`
+          : `No label changes were saved. ${notChanged}`,
       );
     } else {
       setStatus(`Saved label changes for ${peopleCount(updated)}.`);
@@ -182,8 +177,8 @@ export default function RecurringLabelSheets({
             Delivery Labels
           </h2>
           <p className={cn(mutedText, "mt-1")}>
-            Avery 5160 · 30 per sheet · each person&apos;s labels repeat to fill the page. Print at
-            Actual size (100%).
+            Avery 5160 · 30 per sheet · each person&apos;s labels repeat to fill the page. Print at Actual
+            size (100%).
           </p>
         </div>
         <div className="flex shrink-0 flex-wrap items-center gap-3">
@@ -210,7 +205,10 @@ export default function RecurringLabelSheets({
           </p>
         )}
         {status && (
-          <p role="status" className="inline-block text-xs font-bold text-navy bg-mint px-2.5 py-1 rounded-full">
+          <p
+            role="status"
+            className="inline-block text-xs font-bold text-navy bg-mint px-2.5 py-1 rounded-full"
+          >
             {status}
           </p>
         )}
@@ -273,7 +271,7 @@ function RearrangeLabelsPanel({
   // Mounted when the panel opens. On a touch screen, focusing the search box
   // would open the keyboard over the list, so the panel itself takes focus.
   const [focusSearch] = useState(() => window.matchMedia("(pointer: fine)").matches);
-  const [versions]=useState(()=>Object.fromEntries(orders.map(o=>[o.id,o.revision])));
+  const [versions] = useState(() => Object.fromEntries(orders.map((o) => [o.id, o.revision])));
   const [draft, setDraft] = useState<LabelSheetDraft>(() => new Map());
   const [query, setQuery] = useState("");
   const [expanded, setExpanded] = useState<ReadonlySet<string>>(() => new Set());
@@ -289,7 +287,7 @@ function RearrangeLabelsPanel({
       orders
         .filter((order) => order.isActive !== false && labelSheetForDays(order.activeDays))
         .sort(compareLabelProfiles),
-    [orders]
+    [orders],
   );
   const shown = people.filter((person) => matchesLabelSearch(draft, person, query));
   const changes = draft.size;
@@ -358,12 +356,15 @@ function RearrangeLabelsPanel({
       const res = await fetch(`/api/${storeSlug}/recurring/labels/assignments`, {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ versions,assignments: labelSheetAssignments(draft) }),
+        body: JSON.stringify({ versions, assignments: labelSheetAssignments(draft) }),
       });
       const body = await res.json().catch(() => null);
       // Only the route's own reply counts: an expired session is redirected
       // to the sign-in page, which comes back as a normal page.
-      if(res.status===409){setError(body.error);return;}
+      if (res.status === 409) {
+        setError(body.error);
+        return;
+      }
       if (res.status === 401 || (res.ok && body === null)) {
         setError("Your session may have expired. Reload the page and sign in again. Nothing was saved.");
         return;
@@ -378,7 +379,7 @@ function RearrangeLabelsPanel({
         setError(
           typeof body?.error === "string" && body.error
             ? body.error
-            : "Couldn't save the label changes. Please try again."
+            : "Couldn't save the label changes. Please try again.",
         );
         return;
       }
@@ -405,9 +406,9 @@ function RearrangeLabelsPanel({
           Rearrange labels
         </h3>
         <p id={introId} className={cn(mutedText, "mt-1")}>
-          This only changes which label sheet a person prints on, not their delivery days.
-          Everyone starts on Daily Deliveries if they are delivered two or more days a week,
-          otherwise on the sheet for their one day.
+          This only changes which label sheet a person prints on, not their delivery days. Everyone starts on
+          Daily Deliveries if they are delivered two or more days a week, otherwise on the sheet for their one
+          day.
         </p>
         <input
           ref={searchRef}
@@ -437,7 +438,9 @@ function RearrangeLabelsPanel({
             {people.length === 0 ? (
               "No recurring profiles print on a label sheet yet."
             ) : (
-              <>No one matches <span className="text-navy">&ldquo;{query.trim()}&rdquo;</span>.</>
+              <>
+                No one matches <span className="text-navy">&ldquo;{query.trim()}&rdquo;</span>.
+              </>
             )}
           </p>
         ) : (
@@ -482,7 +485,13 @@ function RearrangeLabelsPanel({
           aria-busy={saving || undefined}
           className={button("primary")}
         >
-          {saving ? "Saving…" : <>Save changes <span className="tabular-nums">({changes})</span></>}
+          {saving ? (
+            "Saving…"
+          ) : (
+            <>
+              Save changes <span className="tabular-nums">({changes})</span>
+            </>
+          )}
         </button>
       </div>
     </Modal>
@@ -579,7 +588,7 @@ function RearrangeRow({
                 aria-label={labelSheetTitle(sheet)}
                 className={cn(
                   "selectable inline-flex min-w-0 items-center justify-center gap-1.5 rounded-full px-2 py-2 text-xs font-semibold active:scale-(--press-scale)",
-                  ARIA_DISABLED
+                  ARIA_DISABLED,
                 )}
               >
                 <span className="select-dot" aria-hidden="true" />

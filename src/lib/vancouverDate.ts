@@ -5,10 +5,10 @@ const DELIVERY_TIME_ZONE = "America/Vancouver";
 
 // en-CA formats as YYYY-MM-DD, matching <input type="date"> values and the
 // scheduledDate keys used across the app.
-export function validDay(key:unknown):key is string {
- if(typeof key!=="string"||!/^\d{4}-\d{2}-\d{2}$/.test(key))return false;
- const d=new Date(key);
- return Number.isFinite(+d)&&d.toISOString().slice(0,10)===key;
+export function validDay(key: unknown): key is string {
+  if (typeof key !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(key)) return false;
+  const d = new Date(key);
+  return Number.isFinite(+d) && d.toISOString().slice(0, 10) === key;
 }
 export function vancouverTodayKey(now: Date = new Date()) {
   return new Intl.DateTimeFormat("en-CA", {
