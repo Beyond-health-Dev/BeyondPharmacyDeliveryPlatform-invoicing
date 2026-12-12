@@ -20,11 +20,15 @@ export interface RecurringPersonInput {
 }
 
 export interface RecurringDuplicateInput extends RecurringPersonInput {
+  recurrenceIntervalWeeks?: number;
+  recurrenceAnchorDate?: Date;
   storeId: string;
   activeDays: number[];
 }
 
 export interface RecurringDuplicateRecord extends RecurringPersonInput {
+  recurrenceIntervalWeeks?: number;
+  recurrenceAnchorDate?: Date;
   id: string;
   storeId: string;
   activeDays: string;
@@ -56,6 +60,8 @@ type RecurringDuplicateClient = {
 };
 
 export const recurringDuplicateSelect = {
+  recurrenceIntervalWeeks: true,
+  recurrenceAnchorDate: true,
   id: true,
   storeId: true,
   patientId: true,
@@ -115,10 +121,7 @@ const ADDRESS_TOKEN_REPLACEMENTS: Record<string, string> = {
 };
 
 export function normalizeAddress(value: string | null | undefined) {
-  const normalized = normalizeText(value).replace(
-    /\b(\d+)\s+([a-z])\b/g,
-    "$1$2"
-  );
+  const normalized = normalizeText(value).replace(/\b(\d+)\s+([a-z])\b/g, "$1$2");
   if (!normalized) return "";
 
   return normalized
@@ -177,8 +180,7 @@ export function parseRecurringActiveDays(value: unknown) {
   if (!Array.isArray(parsed)) return null;
 
   const days = parsed.filter(
-    (day): day is number =>
-      typeof day === "number" && Number.isInteger(day) && day >= 0 && day <= 6
+    (day): day is number => typeof day === "number" && Number.isInteger(day) && day >= 0 && day <= 6,
   );
 
   if (days.length !== parsed.length || days.length === 0) return null;
@@ -193,15 +195,13 @@ function safeParseJson(value: string) {
   }
 }
 
-export function recurringPeopleMatch(
-  first: RecurringPersonInput,
-  second: RecurringPersonInput
-) {
+export function recurringPeopleMatch(first: RecurringPersonInput, second: RecurringPersonInput) {
   // One patient record can legitimately have profiles at two addresses — and
   // after duplicate records are merged, one patient can carry a profile at an
   // old address and one at a new address. Those are two deliveries, not one:
   // treating them as duplicates made the cron generate the older (old-address)
   // profile and silently skip the current one.
+  if (first.patientId && second.patientId && first.patientId !== second.patientId) return false;
   if (sameLinkedPatient(first, second)) {
     return sameDeliveryAddress(
       {
@@ -213,7 +213,7 @@ export function recurringPeopleMatch(
         address: second.deliveryAddress,
         city: second.deliveryCity,
         postalCode: second.deliveryPostalCode,
-      }
+      },
     );
   }
 
@@ -228,6 +228,49 @@ export function recurringPeopleMatch(
   return !a.phone || !b.phone || a.phone === b.phone;
 }
 
+// A linked person can match a different spelling at the same street.
+// Preserve first-seen precedence across the linked and fallback buckets.
+export class DeliveryPersonIndex<T extends RecurringPersonInput = RecurringPersonInput> {
+  private rows = new Map<string, { person: T; rank: number }[]>();
+  private rank = 0;
+  private keys(scope: string, p: T, write: boolean) {
+    const street = normalizeAddress(p.deliveryAddress);
+    const fallback = JSON.stringify([scope, street, normalizeName(p.patientName)]);
+    const linked = JSON.stringify([scope, street, p.patientId]);
+    if (!p.patientId) return write ? ["unknown" + fallback, "all" + fallback] : ["all" + fallback];
+    return ["linked" + linked, (write ? "all" : "unknown") + fallback];
+  }
+  add(scope: string, p: T) {
+    const entry = { person: p, rank: this.rank++ };
+    for (const key of this.keys(scope, p, true)) {
+      const rows = this.rows.get(key);
+      if (rows) rows.push(entry);
+      else this.rows.set(key, [entry]);
+    }
+  }
+  find(scope: string, p: T, accept: (row: T) => boolean = () => true) {
+    let match: { person: T; rank: number } | undefined;
+    for (const key of this.keys(scope, p, false)) {
+      const candidate = this.rows
+        .get(key)
+        ?.find(({ person }) => accept(person) && recurringPeopleMatch(person, p));
+      if (candidate && (!match || candidate.rank < match.rank)) match = candidate;
+    }
+    return match?.person;
+  }
+}
+type Cadence = { recurrenceIntervalWeeks?: number; recurrenceAnchorDate?: Date };
+export function overlapWeeks(a: Cadence, b: Cadence) {
+  if (
+    a.recurrenceIntervalWeeks !== 2 ||
+    b.recurrenceIntervalWeeks !== 2 ||
+    !a.recurrenceAnchorDate ||
+    !b.recurrenceAnchorDate
+  )
+    return true;
+  const parity = (d: Date) => Math.floor((+d - d.getUTCDay() * 86400000) / 604800000);
+  return (parity(a.recurrenceAnchorDate) - parity(b.recurrenceAnchorDate)) % 2 === 0;
+}
 export function overlappingRecurringDays(first: number[], second: number[]) {
   const secondSet = new Set(second);
   return first.filter((day) => secondSet.has(day));
@@ -239,7 +282,7 @@ export function formatRecurringDayList(days: number[]) {
 
 export function formatRecurringDuplicateMessage(
   input: Pick<RecurringDuplicateInput, "patientName">,
-  match: RecurringDuplicateMatch
+  match: RecurringDuplicateMatch,
 ) {
   const days = formatRecurringDayList(match.overlappingDays);
   const existing = match.recurringOrder;
@@ -249,7 +292,7 @@ export function formatRecurringDuplicateMessage(
 export async function findRecurringDuplicate(
   client: RecurringDuplicateClient,
   input: RecurringDuplicateInput,
-  options: { excludeId?: string } = {}
+  options: { excludeId?: string } = {},
 ): Promise<RecurringDuplicateMatch | null> {
   const activeDays = parseRecurringActiveDays(input.activeDays);
   if (!activeDays) return null;
@@ -265,14 +308,12 @@ export async function findRecurringDuplicate(
   })) as RecurringDuplicateRecord[];
 
   for (const recurringOrder of recurringOrders) {
+    if (!overlapWeeks(input, recurringOrder)) continue;
     // Deliberately broader than recurringPeopleMatch: the same patient record
     // on overlapping days is flagged at ANY address. When a patient moves,
     // this is what stops a new-address profile being added while the old one
     // is still delivering.
-    if (
-      !sameLinkedPatient(input, recurringOrder) &&
-      !recurringPeopleMatch(input, recurringOrder)
-    ) {
+    if (!sameLinkedPatient(input, recurringOrder) && !recurringPeopleMatch(input, recurringOrder)) {
       continue;
     }
 
@@ -288,9 +329,7 @@ export async function findRecurringDuplicate(
   return null;
 }
 
-export function buildRecurringDuplicateCleanupPlan(
-  recurringOrders: RecurringDuplicateRecord[]
-) {
+export function buildRecurringDuplicateCleanupPlan(recurringOrders: RecurringDuplicateRecord[]) {
   const sorted = [...recurringOrders].sort((a, b) => {
     const storeCompare = a.storeId.localeCompare(b.storeId);
     if (storeCompare !== 0) return storeCompare;
@@ -298,7 +337,7 @@ export function buildRecurringDuplicateCleanupPlan(
     return createdCompare !== 0 ? createdCompare : a.id.localeCompare(b.id);
   });
 
-  const claimsByStoreDay = new Map<string, RecurringDuplicateRecord[]>();
+  const claimsByStoreDay = new DeliveryPersonIndex<RecurringDuplicateRecord>();
   const changes = new Map<string, RecurringDuplicateCleanupChange>();
 
   for (const order of sorted) {
@@ -307,12 +346,10 @@ export function buildRecurringDuplicateCleanupPlan(
 
     for (const day of activeDays) {
       const claimKey = `${order.storeId}:${day}`;
-      const claims = claimsByStoreDay.get(claimKey) ?? [];
-      const keeper = claims.find((claim) => recurringPeopleMatch(claim, order));
+      const keeper = claimsByStoreDay.find(claimKey, order, (claim) => overlapWeeks(claim, order));
 
       if (!keeper) {
-        claims.push(order);
-        claimsByStoreDay.set(claimKey, claims);
+        claimsByStoreDay.add(claimKey, order);
         continue;
       }
 
@@ -327,9 +364,7 @@ export function buildRecurringDuplicateCleanupPlan(
 
       if (!change.duplicateDays.includes(day)) {
         change.duplicateDays.push(day);
-        change.remainingDays = activeDays.filter(
-          (activeDay) => !change.duplicateDays.includes(activeDay)
-        );
+        change.remainingDays = activeDays.filter((activeDay) => !change.duplicateDays.includes(activeDay));
         change.keptBy.push({
           day,
           recurringOrderId: keeper.id,
@@ -360,13 +395,13 @@ export function buildRecurringDuplicateCleanupPlan(
  * so the label counts on the page always match the printed sheets.
  */
 export function visibleRecurringProfiles<T extends RecurringDuplicateRecord>(
-  recurringOrders: readonly T[]
+  recurringOrders: readonly T[],
 ): Array<{ order: T; activeDays: number[] }> {
   const remainingDaysById = new Map(
     buildRecurringDuplicateCleanupPlan([...recurringOrders]).map((change) => [
       change.order.id,
       change.remainingDays,
-    ])
+    ]),
   );
 
   return recurringOrders.flatMap((order) => {

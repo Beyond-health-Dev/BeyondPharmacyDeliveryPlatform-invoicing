@@ -1,3 +1,4 @@
+import { requireStoreAdmin } from "@/lib/storeAccess";
 import { prisma } from "@/lib/db";
 import { resolveStore } from "@/lib/store";
 import { notFound } from "next/navigation";
@@ -10,13 +11,14 @@ export default async function UsersPage({
 }) {
   const { store: storeSlug } = await params;
   const store = await resolveStore(storeSlug);
-  if (!store) notFound();
+  const access=await requireStoreAdmin(store);
+  if (!store || access.error) notFound();
 
   // Show all admins (no storeId) and drivers for this store
   const users = await prisma.user.findMany({
     where: {
       OR: [
-        { role: "PHARMACY_ADMIN" },
+        ...(access.session.user.storeId ? [] : [{role:"PHARMACY_ADMIN",storeId:null}]),
         { storeId: store.id },
       ],
     },

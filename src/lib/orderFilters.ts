@@ -24,6 +24,7 @@ function isAnchorOnlyFilter(status: string) {
 // it always has; the Anchor-only filters match nothing too.
 export function orderStatusWhere(status: string | undefined): Prisma.OrderWhereInput {
   if (!status) return {};
+  if (status === "PRIOR_DAY_REVIEW") return { priorDayReview: true };
   if (isAnchorOnlyFilter(status)) return { id: { in: [] } };
   return { status };
 }
@@ -38,6 +39,7 @@ export function externalStatusWhere(
   // makes the delivery look "never entered" and invites a duplicate
   // re-entry. Recovery is the row's Retry action.
   if (!status) return {};
+  if (status === "PRIOR_DAY_REVIEW") return { priorDayReview: true };
   if (status === "FAILED") return { status: { in: FAILED_EXTERNAL_STATUSES } };
   if (status === WAITING_FILTER) return { status: "SCHEDULED" };
   // Delivery day over with no delivered, failed or cancelled result.

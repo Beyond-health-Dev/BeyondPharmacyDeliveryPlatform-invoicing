@@ -68,9 +68,8 @@ const dateFormat = new Intl.DateTimeFormat("en-CA", {
 function groupStatus(status: string): Exclude<Filter, "all"> {
   if (status === "DELIVERED") return "delivered";
   if (status === "CANCELLED") return "cancelled";
-  const tone = statusTone(status);
-  if (tone === "lilac") return "moving";
-  if (tone === "blush") return "attention";
+  if (["PICKED_UP","IN_TRANSIT","DEPARTED"].includes(status)) return "moving";
+  if (["FAILED","DELIVERY_FAILED","DISPATCH_FAILED"].includes(status)) return "attention";
   return "queued";
 }
 
@@ -133,17 +132,18 @@ export default function DashboardView({
   const [search, setSearch] = useState("");
   const query = search.trim().toLowerCase();
   const summary: Record<Filter, number> = {
-    all: deliveries.length, queued: 0, moving: 0, delivered: 0, attention: 0, cancelled: 0,
+    all: 0, queued: 0, moving: 0, delivered: 0, attention: 0, cancelled: 0,
   };
   const visibleDeliveries: DashboardDelivery[] = [];
   for (const order of deliveries) {
     const group = order.needsAttention ? "attention" : groupStatus(order.status);
-    summary[group] += 1;
-    if (filter === "cancelled" ? order.status !== "CANCELLED" : filter !== "all" && filter !== group) continue;
     const searchText = [
       order.patientName, order.deliveryAddress, order.deliveryCity, order.driverName,
     ].join(" ").toLowerCase();
-    if (searchText.includes(query)) visibleDeliveries.push(order);
+    if (!searchText.includes(query)) continue;
+    summary.all++;
+    summary[group]++;
+    if(filter==="all"||filter===group) visibleDeliveries.push(order);
   }
 
   return (
@@ -185,7 +185,7 @@ export default function DashboardView({
           </div>
           {heldForAnchorCount > 0 && (
             <Link href={`/${storeSlug}/orders?status=${WAITING_FILTER}`} className="delivery-text-link delivery-waiting-link">
-              {heldForAnchorCount} {heldForAnchorCount === 1 ? "order" : "orders"} waiting to go to Anchor
+              {heldForAnchorCount} {heldForAnchorCount === 1 ? "order" : "orders"} waiting to go to Anchor (all dates)
             </Link>
           )}
           <div className="delivery-toolbar">

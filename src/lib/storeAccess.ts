@@ -11,7 +11,7 @@ interface StoreLike {
  * store-scoped admin must be acting on their OWN store rather than whichever
  * slug happens to be in the URL.
  */
-export async function requireStoreAdmin<T extends StoreLike>(store: T | null) {
+export async function requireStoreAdmin<T extends StoreLike>(store: T | null, wrongStoreStatus = 401) {
   if (!store) {
     return { error: NextResponse.json({ error: "Store not found" }, { status: 404 }) };
   }
@@ -23,7 +23,7 @@ export async function requireStoreAdmin<T extends StoreLike>(store: T | null) {
 
   // Admins without a storeId are super-admins and may act on any store.
   if (session.user.storeId && session.user.storeId !== store.id) {
-    return { error: NextResponse.json({ error: "Unauthorized" }, { status: 401 }) };
+    return { error: NextResponse.json({ error: "Unauthorized" }, { status: wrongStoreStatus }) };
   }
 
   return { store, session };

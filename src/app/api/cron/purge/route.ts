@@ -21,5 +21,5 @@ export async function GET(req: NextRequest) {
 
   const purged = await purgeOldInvoicedOrders();
 
-  return NextResponse.json({ success: true, purged });
+  return NextResponse.json(purged,{status:purged.success?200:503});
 }

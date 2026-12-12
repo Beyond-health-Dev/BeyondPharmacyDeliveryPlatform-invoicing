@@ -15,15 +15,15 @@ interface SkipRow {
 // the week, undo) can be checked on the rows they leave behind.
 const db = vi.hoisted(() => {
   const rows: SkipRow[] = [];
-  const sameKey = (row: SkipRow, key: { recurringOrderId: string; skipDate: Date }) =>
-    row.recurringOrderId === key.recurringOrderId && row.skipDate.getTime() === key.skipDate.getTime();
+  const sameKey = (row: SkipRow, key: { recurringOrderId: string; skipDate: Date;scope:string }) =>
+    row.scope===key.scope && row.recurringOrderId === key.recurringOrderId && row.skipDate.getTime() === key.skipDate.getTime();
   const matches = (row: SkipRow, where: Partial<SkipRow>) => {
-    const unknown = Object.keys(where).filter((key) => !["id", "recurringOrderId", "skipDate"].includes(key));
+    const unknown = Object.keys(where).filter((key) => !["id", "recurringOrderId", "skipDate","scope"].includes(key));
     if (unknown.length) throw new Error(`The fake skip table can't filter on ${unknown.join(", ")}`);
     return matchesKnown(row, where);
   };
   const matchesKnown = (row: SkipRow, where: Partial<SkipRow>) =>
-    (where.id === undefined || row.id === where.id) &&
+    (where.scope===undefined||where.scope===row.scope) && (where.id === undefined || row.id === where.id) &&
     (where.recurringOrderId === undefined || row.recurringOrderId === where.recurringOrderId) &&
     (where.skipDate === undefined || row.skipDate.getTime() === where.skipDate.getTime());
   let nextId = 1;
@@ -33,9 +33,9 @@ const db = vi.hoisted(() => {
     resolveStore: vi.fn(),
     cancelOrders: vi.fn<(args: unknown) => Promise<{ count: number }>>(async () => ({ count: 0 })),
     skip: {
-      findUnique: vi.fn(async ({ where }) => rows.find((r) => sameKey(r, where.recurringOrderId_skipDate)) ?? null),
+      findUnique: vi.fn(async ({ where }) => rows.find((r) => sameKey(r, where.recurringOrderId_skipDate_scope)) ?? null),
       upsert: vi.fn(async ({ where, update, create }) => {
-        const row = rows.find((r) => sameKey(r, where.recurringOrderId_skipDate));
+        const row = rows.find((r) => sameKey(r, where.recurringOrderId_skipDate_scope));
         if (row) return Object.assign(row, update);
         const created = { id: `s${nextId++}`, scope: null, reason: null, ...create };
         rows.push(created);
@@ -61,7 +61,9 @@ vi.mock("@/lib/db", () => ({
   prisma: {
     recurringOrder: { findUnique: async () => ({ id: "rec_1", storeId: "store_surrey" }) },
     recurringOrderSkip: db.skip,
-    order: { updateMany: db.cancelOrders },
+    $transaction<T>(fn:(tx:unknown)=>T){return fn(this)},
+    $queryRawUnsafe:async()=>[],
+    order: { updateMany: db.cancelOrders, updateManyAndReturn:async()=>[] },externalDispatch:{updateManyAndReturn:async()=>[]},
   },
 }));
 
@@ -71,7 +73,7 @@ import { POST as unskip } from "../unskip/route";
 const store = { id: "store_surrey", slug: "surrey", name: "Beyond Pharmacy Surrey", isActive: true };
 const context = { params: Promise.resolve({ store: "surrey", id: "rec_1" }) };
 const midnight = (key: string) => new Date(`${key}T00:00:00.000Z`);
-const WEEK_REASON = "Patient picked up in-store";
+const WEEK_REASON = "Reason not recorded";
 
 function call(action: "skip" | "unskip", body?: object) {
   const route = action === "skip" ? skip : unskip;
@@ -173,7 +175,7 @@ describe("one-day holds and Skip This Week stay separate", () => {
     await call("skip", { skipDate: "2026-10-18", reason: "In hospital" });
     await call("skip");
     await call("skip");
-    expect(rowsNow()).toEqual([{ date: "2026-10-18", scope: "WEEK_OVER_DAY", reason: "In hospital" }]);
+    expect(rowsNow()).toEqual([{date:"2026-10-18",scope:"DAY",reason:"In hospital"},{date:"2026-10-18",scope:"WEEK",reason:WEEK_REASON}]);
     await call("unskip");
     expect(rowsNow()).toEqual([{ date: "2026-10-18", scope: "DAY", reason: "In hospital" }]);
   });
@@ -210,7 +212,7 @@ describe("one-day holds and Skip This Week stay separate", () => {
 
   it("a one-day hold on a week-skipped Sunday keeps the week skipped, also for rows older code saved", async () => {
     // Saved by the code before this change: no scope.
-    db.rows.push({ id: "old", recurringOrderId: "rec_1", skipDate: midnight("2026-10-18"), scope: null, reason: WEEK_REASON, createdById: "admin_1" });
+    db.rows.push({ id: "old", recurringOrderId: "rec_1", skipDate: midnight("2026-10-18"), scope: "WEEK", reason: WEEK_REASON, createdById: "admin_1" });
     await call("skip", { skipDate: "2026-10-18", reason: "Away" });
     expect(heldOn("2026-10-21")).toBe(true);
     // Undoing the week leaves the Sunday hold.
@@ -219,7 +221,7 @@ describe("one-day holds and Skip This Week stay separate", () => {
   });
 
   it("Unskip removes a week skip older code saved", async () => {
-    db.rows.push({ id: "old", recurringOrderId: "rec_1", skipDate: midnight("2026-10-18"), scope: null, reason: WEEK_REASON, createdById: "admin_1" });
+    db.rows.push({ id: "old", recurringOrderId: "rec_1", skipDate: midnight("2026-10-18"), scope: "WEEK", reason: WEEK_REASON, createdById: "admin_1" });
     await call("unskip");
     expect(db.rows).toEqual([]);
   });

@@ -7,15 +7,7 @@ import { AddressSelect, type AddressValue } from "@/components/AddressSelect";
 import { DriverSelect } from "@/components/DriverSelect";
 import { useCreateOrder } from "@/hooks/useCreateOrder";
 import type { Patient } from "@/hooks/usePatientSearch";
-import {
-  card,
-  cn,
-  ctaShadow,
-  input,
-  label,
-  primaryButton,
-  secondaryButton,
-} from "@/lib/portalStyles";
+import { card, cn, ctaShadow, input, label, primaryButton, secondaryButton } from "@/lib/portalStyles";
 import { BANNER_CLASSES } from "@/lib/statusTheme";
 import { EMPTY_ADDRESS, addressFromPatient } from "@/lib/addressForm";
 import { newOrderAnchorHint } from "@/lib/externalDispatchStatus";
@@ -68,7 +60,7 @@ export default function NewOrderForm({
   // server's. A form left open past midnight then catches up: after mount
   // and whenever the tab is shown again.
   const [todayKey, setTodayKey] = useState(() =>
-    dateDefault.nextDay ? addDaysToDateKey(dateDefault.dateKey, -1) : dateDefault.dateKey
+    dateDefault.nextDay ? addDaysToDateKey(dateDefault.dateKey, -1) : dateDefault.dateKey,
   );
   useEffect(() => {
     const refresh = () => {
@@ -110,7 +102,7 @@ export default function NewOrderForm({
 
   const zoneSuggestion = useMemo(
     () => suggestZone({ city: address.city, zones, history: zoneHistory }),
-    [address.city, zones, zoneHistory]
+    [address.city, zones, zoneHistory],
   );
 
   const isExternalDriver = !!drivers.find((d) => d.id === selectedDriverId)?.isExternal;
@@ -133,7 +125,7 @@ export default function NewOrderForm({
 
   const selectedZone = useMemo(
     () => zones.find((z) => z.id === selectedZoneId) ?? null,
-    [zones, selectedZoneId]
+    [zones, selectedZoneId],
   );
   const zoneHint = buildZoneHint({
     isExternalDriver,
@@ -153,21 +145,30 @@ export default function NewOrderForm({
       setSelectedDriverId(zone?.defaultDriverId ?? "");
       setDriverIsPreselected(false);
     },
-    [zones]
+    [zones],
   );
 
-  const handleSelectPatient = useCallback((p: Patient) => {
-    clearDuplicate();
-    setSelectedPatient(p);
-    setPatientPhone(p.phone ?? "");
-    setAddress(addressFromPatient(p));
-    setSaveAddress(false);
-    setPreferredAddressId(p.matchedAddressId ?? null);
-    setEditingSavedAddress(false);
-  }, [clearDuplicate]);
+  const handleSelectPatient = useCallback(
+    (p: Patient) => {
+      clearDuplicate();
+      setManualZoneId(null);
+      setSelectedDriverId(preselectedDriverId);
+      setDriverIsPreselected(!!preselectedDriverId);
+      setSelectedPatient(p);
+      setPatientPhone(p.phone ?? "");
+      setAddress(addressFromPatient(p));
+      setSaveAddress(false);
+      setPreferredAddressId(p.matchedAddressId ?? null);
+      setEditingSavedAddress(false);
+    },
+    [clearDuplicate, preselectedDriverId],
+  );
 
   const handleClearPatient = useCallback(() => {
     clearDuplicate();
+    setManualZoneId(null);
+    setSelectedDriverId(preselectedDriverId);
+    setDriverIsPreselected(!!preselectedDriverId);
     setSelectedPatient(null);
     setPatientNameFreeText("");
     setPatientPhone("");
@@ -175,19 +176,26 @@ export default function NewOrderForm({
     setSaveAddress(false);
     setPreferredAddressId(null);
     setEditingSavedAddress(false);
-  }, [clearDuplicate]);
+  }, [clearDuplicate, preselectedDriverId]);
 
-  const handleFreeTextName = useCallback((name: string) => {
-    clearDuplicate();
-    setPatientNameFreeText(name);
-    setPreferredAddressId(null);
-  }, [clearDuplicate]);
+  const handleFreeTextName = useCallback(
+    (name: string) => {
+      clearDuplicate();
+      setPatientNameFreeText(name);
+      setPreferredAddressId(null);
+    },
+    [clearDuplicate],
+  );
 
-  const handleAddressChange = useCallback((v: AddressValue) => {
-    clearDuplicate();
-    setAddress(v);
-    if (v.addressId) setSaveAddress(false);
-  }, [clearDuplicate]);
+  const handleAddressChange = useCallback(
+    (v: AddressValue) => {
+      clearDuplicate();
+      setManualZoneId(null);
+      setAddress(v);
+      if (v.addressId) setSaveAddress(false);
+    },
+    [clearDuplicate],
+  );
 
   const handleSaveAddressChange = useCallback((b: boolean) => {
     setSaveAddress(b);
@@ -208,6 +216,7 @@ export default function NewOrderForm({
     deliveryAddressId: address.addressId,
     saveAddressToPatient: saveAddress,
     deliveryZoneId: selectedZoneId,
+    reviewedPrice: selectedZone?.price,
     assignedDriverId: selectedDriverId,
     instructions,
     scheduledDate,
@@ -224,10 +233,7 @@ export default function NewOrderForm({
   };
 
   return (
-    <form
-      onSubmit={handleSubmit}
-      className={`max-w-2xl ${card} p-6 space-y-4`}
-    >
+    <form onSubmit={handleSubmit} className={`max-w-2xl ${card} p-6 space-y-4`}>
       {error && (
         <div role="alert" className={cn("px-4 py-3 rounded-row text-sm", BANNER_CLASSES.error)}>
           {error}
@@ -237,10 +243,9 @@ export default function NewOrderForm({
       {duplicate && (
         <div className={cn("px-4 py-3 rounded-row text-sm space-y-2", BANNER_CLASSES.warning)}>
           <p>
-            This client already has a{" "}
-            {duplicate.kind === "SPOKE" ? "Spoke/Anchor" : "driver"} delivery
-            {" "}{describeDeliveryDay(duplicate.scheduledDate)} (status: {duplicate.status}). Check the Orders page first —
-            if this is an intentional second delivery, confirm below.
+            This client already has a {duplicate.kind === "SPOKE" ? "Spoke/Anchor" : "driver"} delivery{" "}
+            {describeDeliveryDay(duplicate.scheduledDate)} (status: {duplicate.status}). Check the Orders page
+            first — if this is an intentional second delivery, confirm below.
           </p>
           <button
             type="button"
@@ -262,7 +267,9 @@ export default function NewOrderForm({
           onFreeTextChange={handleFreeTextName}
         />
         <div>
-          <label htmlFor={`${fieldId}-phone`} className={label}>Patient Phone</label>
+          <label htmlFor={`${fieldId}-phone`} className={label}>
+            Patient Phone
+          </label>
           <input
             id={`${fieldId}-phone`}
             type="tel"
@@ -288,7 +295,9 @@ export default function NewOrderForm({
       <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
         {showZoneSelect && (
           <div>
-            <label htmlFor={`${fieldId}-zone`} className={label}>Delivery Zone *</label>
+            <label htmlFor={`${fieldId}-zone`} className={label}>
+              Delivery Zone *
+            </label>
             <select
               id={`${fieldId}-zone`}
               aria-describedby={
@@ -307,17 +316,24 @@ export default function NewOrderForm({
               ))}
             </select>
             {selectedZone && (
-              <p id={`${fieldId}-zone-price`} className="mt-2 inline-flex rounded-full bg-mint px-3 py-1 text-sm font-bold text-navy tabular-nums">
+              <p
+                id={`${fieldId}-zone-price`}
+                className="mt-2 inline-flex rounded-full bg-mint px-3 py-1 text-sm font-bold text-navy tabular-nums"
+              >
                 Delivery price: ${selectedZone.price.toFixed(2)}
               </p>
             )}
             {zoneHint && (
-              <p id={`${fieldId}-zone-hint`} className="mt-1 text-xs font-medium text-muted">{zoneHint}</p>
+              <p id={`${fieldId}-zone-hint`} className="mt-1 text-xs font-medium text-muted">
+                {zoneHint}
+              </p>
             )}
           </div>
         )}
         <div>
-          <label htmlFor={`${fieldId}-date`} className={label}>Scheduled Date *</label>
+          <label htmlFor={`${fieldId}-date`} className={label}>
+            Scheduled Date *
+          </label>
           <input
             id={`${fieldId}-date`}
             type="date"
@@ -328,7 +344,8 @@ export default function NewOrderForm({
               clearDuplicate();
             }}
             aria-describedby={
-              cn(showNextDayHint && `${fieldId}-date-hint`, anchorHint && `${fieldId}-anchor-hint`) || undefined
+              cn(showNextDayHint && `${fieldId}-date-hint`, anchorHint && `${fieldId}-anchor-hint`) ||
+              undefined
             }
             className={input}
           />
@@ -350,9 +367,7 @@ export default function NewOrderForm({
         value={selectedDriverId}
         onChange={handleDriverChange}
         autoFilledFromZone={
-          !driverIsPreselected &&
-          !!zoneDefaultDriverId &&
-          selectedDriverId === zoneDefaultDriverId
+          !driverIsPreselected && !!zoneDefaultDriverId && selectedDriverId === zoneDefaultDriverId
         }
         note={
           driverIsPreselected
@@ -363,7 +378,9 @@ export default function NewOrderForm({
       />
 
       <div>
-        <label htmlFor={`${fieldId}-instructions`} className={label}>Delivery Instructions</label>
+        <label htmlFor={`${fieldId}-instructions`} className={label}>
+          Delivery Instructions
+        </label>
         <textarea
           id={`${fieldId}-instructions`}
           rows={3}
@@ -382,11 +399,7 @@ export default function NewOrderForm({
         >
           {loading ? "Creating..." : "Create Order"}
         </button>
-        <button
-          type="button"
-          onClick={() => router.back()}
-          className={secondaryButton}
-        >
+        <button type="button" onClick={() => router.back()} className={secondaryButton}>
           Cancel
         </button>
       </div>
