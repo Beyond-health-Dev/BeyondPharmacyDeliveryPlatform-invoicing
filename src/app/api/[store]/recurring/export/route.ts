@@ -1,3 +1,4 @@
+import {validDay} from "@/lib/vancouverDate";
 import { requireStoreAdmin } from "@/lib/storeAccess";
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/db";
@@ -32,6 +33,7 @@ function parseActiveDays(value: string) {
 }
 
 function buildDateInfo(dateKey: string) {
+  if(!validDay(dateKey))return null;
   const dayStart = new Date(`${dateKey}T00:00:00.000Z`);
   if (Number.isNaN(dayStart.getTime())) return null;
 

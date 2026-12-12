@@ -1,7 +1,7 @@
 import { prisma } from "@/lib/db";
 import { resolveStore } from "@/lib/store";
 import { notFound } from "next/navigation";
-import type { Prisma } from "@prisma/client";
+import {afterOrderCursor,orderPageSort,orderPageLimit,orderCursor} from "@/lib/orderPage";
 import { getVancouverDeliveryDateInfo } from "@/lib/cron";
 import { externalDispatchRowView } from "@/lib/externalDispatchStatus";
 import { externalStatusWhere, orderStatusWhere } from "@/lib/orderFilters";
@@ -14,7 +14,7 @@ export default async function OrdersPage({
   searchParams,
 }: {
   params: Promise<{ store: string }>;
-  searchParams: Promise<{ status?: string; page?: string; search?: string; limit?: string }>;
+  searchParams: Promise<{ status?: string; cursor?: string; search?: string; limit?: string }>;
 }) {
   const { store: storeSlug } = await params;
   const store = await resolveStore(storeSlug);
@@ -23,53 +23,30 @@ export default async function OrdersPage({
   const sp = await searchParams;
   const status = sp.status;
   const search = sp.search?.trim() || "";
-  const limit = parseInt(sp.limit || "100");
-
-  // Hide cancelled orders older than 24 hours (they're past the cooldown window)
-  const now = new Date();
-  const twentyFourHoursAgo = new Date(now.getTime() - 24 * 60 * 60 * 1000);
+  const limit=orderPageLimit(sp.limit);
+  const now=new Date();
   // Vancouver's today, for the "Not confirmed" filter and the row notes.
   const { dateKey: todayKey, dayStart: todayStart } = getVancouverDeliveryDateInfo(now);
   const clock = { todayKey, vancouverHour: vancouverHour(now) };
-  const where: Prisma.OrderWhereInput = {
-    storeId: store.id,
-    ...orderStatusWhere(status),
-    ...(search ? { patientName: { contains: search, mode: "insensitive" as const } } : {}),
-    // Exclude cancelled orders whose cancelledAt is older than 24h
-    NOT: {
-      status: "CANCELLED",
-      cancelledAt: { lt: twentyFourHoursAgo },
-    },
-  };
-  const externalWhere: Prisma.ExternalDispatchWhereInput = {
-    storeId: store.id,
-    provider: "SPOKE",
-    ...externalStatusWhere(status, todayStart),
-    ...(search
-      ? { patientName: { contains: search, mode: "insensitive" as const } }
-      : {}),
-  };
-
-  const [orders, orderTotal, externalDispatches, externalTotal, drivers] = await Promise.all([
-    prisma.order.findMany({
-      where,
-      include: { assignedDriver: true, deliveryZone: true },
-      orderBy: { scheduledDate: "desc" },
-      take: limit,
-    }),
-    prisma.order.count({ where }),
-    prisma.externalDispatch.findMany({
-      where: externalWhere,
-      include: { selectedProviderUser: true },
-      orderBy: [{ scheduledDate: "desc" }, { createdAt: "desc" }],
-      take: limit,
-    }),
-    prisma.externalDispatch.count({ where: externalWhere }),
-    prisma.user.findMany({ where: { role: "DRIVER", isActive: true, storeId: store.id } }),
-  ]);
-
-  const total = orderTotal + externalTotal;
-  const serializedOrders: SerializedOrder[] = [
+  const base={storeId:store.id,...(search?{patientName:{contains:search,mode:"insensitive" as const}}:{})};
+ const externalBase={...base,provider:"SPOKE"};
+ const where={...base,...orderStatusWhere(status)};
+ const externalWhere={...externalBase,...externalStatusWhere(status,todayStart)};
+ const common={id:true,scheduledDate:true,createdAt:true,patientName:true,deliveryAddress:true,deliveryCity:true,status:true,deliveryZoneName:true,priceAtCreation:true} as const;
+ const [orders,orderTotal,externalDispatches,externalTotal,drivers,filtered]=await Promise.all([
+ prisma.order.findMany({where:{AND:[where,afterOrderCursor(sp.cursor,false)]},
+ select:{...common,revision:true,isInvoiced:true,deliveryNote:true,held:true,assignedDriverId:true,cancelledAt:true,assignedDriver:{select:{name:true}}},
+ orderBy:orderPageSort,take:limit+1}),
+ prisma.order.count({where:base}),
+ prisma.externalDispatch.findMany({where:{AND:[externalWhere,afterOrderCursor(sp.cursor,true)]},
+ select:{...common,needsReview:true,sendToken:true,holdState:true,spokeStopId:true,workflowStep:true,selectedProviderUser:{select:{name:true}}},
+ orderBy:orderPageSort,take:limit+1}),
+ prisma.externalDispatch.count({where:externalBase}),
+ prisma.user.findMany({where:{role:"DRIVER",isActive:true,storeId:store.id},select:{id:true,name:true,provider:true}}),
+ status?Promise.all([prisma.order.count({where}),prisma.externalDispatch.count({where:externalWhere})]):null,
+ ]);
+ const total=orderTotal+externalTotal;
+ const combined: SerializedOrder[] = [
     ...orders.map((order) => ({
       id: order.id,revision:order.revision,isInvoiced:order.isInvoiced,deliveryNote:order.deliveryNote,held:order.held,
       patientName: order.patientName,
@@ -115,9 +92,13 @@ export default async function OrdersPage({
       const scheduledDiff =
         new Date(b.scheduledDate).getTime() - new Date(a.scheduledDate).getTime();
       if (scheduledDiff !== 0) return scheduledDiff;
-      return new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime();
-    })
-    .slice(0, limit);
+      return new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime() || Number(a.isExternal)-Number(b.isExternal);
+    });
+ const serializedOrders=combined.slice(0,limit);
+ const next=new URLSearchParams({limit:String(limit)});
+ if(status) next.set("status",status);
+ if(search) next.set("search",search);
+ if(combined.length>limit) next.set("cursor",orderCursor(serializedOrders[limit-1]));
 
   // Group orders by scheduled date
   const grouped: Record<string, SerializedOrder[]> = {};
@@ -140,7 +121,7 @@ export default async function OrdersPage({
       storeSlug={storeSlug}
       status={status}
       search={search}
-      limit={limit}
+      limit={limit} nextHref={next.has("cursor")?"/"+storeSlug+"/orders?"+next:undefined} filteredTotal={filtered?filtered[0]+filtered[1]:total}
       total={total}
       orderCount={serializedOrders.length}
       groupedOrders={serializedGroups}
@@ -148,7 +129,7 @@ export default async function OrdersPage({
       // Assign Driver is for in-house drivers only: an order assigned to
       // Anchor here would never reach Anchor (the server refuses it too).
       drivers={drivers
-        .filter((d) => !isSelectedSpokeProvider(d.id))
+        .filter((d) => d.provider!=="SPOKE" && !isSelectedSpokeProvider(d.id))
         .map((d) => ({ id: d.id, name: d.name }))}
     />
   );

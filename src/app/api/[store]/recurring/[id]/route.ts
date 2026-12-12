@@ -20,6 +20,7 @@ function normalizeOptionalId(value: unknown) {
 function normalizeAnchorDate(value: unknown) {
   if (typeof value !== "string" || !value.trim()) return null;
 
+  if(!validDay(value))return null;
   const date = new Date(`${value.trim()}T00:00:00.000Z`);
   return Number.isNaN(date.getTime()) ? null : date;
 }

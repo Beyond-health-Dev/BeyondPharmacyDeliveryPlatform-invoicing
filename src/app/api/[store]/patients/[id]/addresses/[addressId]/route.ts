@@ -67,7 +67,11 @@ export async function PATCH(
 
   const data = cleanAddressInput(parsed.data);
 
+  if(!data.address||!data.city||!data.postalCode)return NextResponse.json({error:"Complete all address fields"},{status:400});
   const updatedAddress = await prisma.$transaction(async (tx) => {
+    await tx.$queryRawUnsafe('SELECT id FROM "Patient" WHERE id=$1 AND "storeId"=$2 FOR UPDATE',patientId,store.id);
+    const current=await tx.address.findFirst({where:{id:addressId,patientId}});
+    if(!current||+current.updatedAt!==+existingAddress.updatedAt)return null;
     if (parsed.data.isDefault) {
       await tx.address.updateMany({
         where: { patientId, isDefault: true, id: { not: addressId } },
@@ -102,6 +106,7 @@ export async function PATCH(
     return updated;
   });
 
+  if(!updatedAddress)return NextResponse.json({error:"Address changed. Refresh and review."},{status:409});
   return NextResponse.json(updatedAddress);
 }
 

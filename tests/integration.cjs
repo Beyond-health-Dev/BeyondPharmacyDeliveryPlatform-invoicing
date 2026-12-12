@@ -166,7 +166,7 @@ async function main(){
  const clean=await preview('dS')
  assert.ok(clean.data.orders.some(o=>o.status==='FAILED'))
  assert.equal(clean.data.orders.filter(o=>o.id===stop.id).length,1,'One charge after reattempt')
- const legacy={...profile,storeId:'A',deliveryZoneId:'zA',createdById:'adminA',assignedDriverId:'dA',patientName:'Historical '+rid,deliveryAddress:rid,status:'DELIVERED',deliveryZoneName:'Test',priceAtCreation:10.1,completedAt:new Date('2024-01-02'),scheduledDate:new Date('2024-01-02')}
+ const legacy={...profile,storeId:'A',deliveryZoneId:'zA',createdById:'adminA',assignedDriverId:'dA',patientName:'Historical '+rid,deliveryAddress:rid,status:'DELIVERED',deliveryZoneName:'Test',priceAtCreation:12,completedAt:new Date('2024-01-02'),scheduledDate:new Date('2024-01-02')}
  delete legacy.activeDays;delete legacy.holdEnd;delete legacy.isOnHold
  const old=await db.order.create({data:legacy})
  user={...admin,storeId:null}
@@ -175,7 +175,7 @@ async function main(){
  assert.equal(invoiceS.code,201);assert.equal(invoiceA.code,201)
  assert.notEqual(invoiceS.data.invoiceNumber,invoiceA.data.invoiceNumber,'H16')
  assert.equal(invoiceS.data.status,'FINALIZED','M27')
- assert.equal(invoiceA.data.totalCents,1010)
+ assert.equal(invoiceA.data.totalCents,1200)
  assert.equal((await issue('dS',clean.data.digest)).data.id,invoiceS.data.id)
  user=driver
  assert.equal((await patch(late.id,2,'IN_TRANSIT')).code,409,'H17 billed')
@@ -191,10 +191,26 @@ async function main(){
  assert.equal(attempt.success,true)
  assert.equal(await db.order.findUnique({where:{id:old.id}}),null)
  const retained=await db.invoiceLineItem.findMany({where:{invoiceId:invoiceA.data.id}})
- assert.equal(retained.length,1,'C07');assert.equal(retained[0].amountCents,1010)
+ assert.equal(retained.length,1,'C07');assert.equal(retained[0].amountCents,1200)
  assert.equal(retained[0].orderId,null)
  assert.ok((await pdf()).data.startsWith('%PDF'))
  user=admin
+ const nextInput=(overrides)=>({...input,idempotencyKey:crypto.randomUUID(),...overrides})
+ assert.equal((await submit(nextInput({scheduledDate:'2027-02-29'}))).code,400,'M06')
+ assert.equal((await submit(nextInput({reviewedPrice:17}))).code,409,'H28 price')
+ const addresses=require('../src/lib/patientAddressRecords.ts')
+ const savedPatient=await db.patient.create({data:{name:rid,address:'First',city:'Example',postalCode:'V1V1V1',storeId:'S'}})
+ const addDefault=address=>db.$transaction(tx=>addresses.createOrReuseSavedAddress(tx,savedPatient.id,{address,city:'Example',postalCode:'V1V1V1'},{isDefault:true}))
+ const [firstSaved]=await Promise.all([addDefault('First'),addDefault('Second')])
+ assert.equal(await db.address.count({where:{patientId:savedPatient.id,isDefault:true}}),1,'H27')
+ assert.equal((await submit(nextInput({patientId:savedPatient.id,deliveryAddressId:firstSaved.id}))).code,409,'H28 address')
+ const inactive=await db.deliveryZone.create({data:{storeId:'S',name:'Disabled '+rid,price:12,isActive:false}})
+ assert.equal((await submit(nextInput({deliveryZoneId:inactive.id}))).code,400,'M07')
+ const page=require('../src/lib/orderPage.ts')
+ assert.equal(page.orderPageLimit('9000000'),200)
+ const pageMark=page.orderCursor({...stop,externalDispatchId:null})
+ assert.equal(await db.order.count({where:{AND:[{id:stop.id},page.afterOrderCursor(pageMark,false)]}}),0,'H34 cursor excludes boundary')
+ assert.deepEqual(page.afterOrderCursor('garbage',true),{})
  // CHECKS
  console.log('PostgreSQL route checks passed')
 }

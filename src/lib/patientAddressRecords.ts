@@ -75,6 +75,7 @@ export async function createOrReuseSavedAddress(
   options: { label?: string; isDefault?: boolean } = {}
 ) {
   const data = cleanAddressInput(input);
+  await tx.$queryRawUnsafe('SELECT id FROM "Patient" WHERE id=$1 FOR UPDATE',patientId);
   const existing = await findMatchingSavedAddress(tx, patientId, data);
 
   if (existing) {

@@ -1,3 +1,4 @@
+import {validDay} from "@/lib/vancouverDate";
 import { NextRequest, NextResponse } from "next/server";
 import { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/db";
@@ -42,6 +43,7 @@ function normalizeIntervalWeeks(value: unknown) {
 function normalizeAnchorDate(value: unknown, fallback: Date) {
   if (typeof value !== "string" || !value.trim()) return fallback;
 
+  if(!validDay(value))return null;
   const date = new Date(`${value.trim()}T00:00:00.000Z`);
   return Number.isNaN(date.getTime()) ? null : date;
 }
@@ -101,7 +103,7 @@ export async function POST(
     body.recurrenceAnchorDate,
     deliveryDate.dayStart
   );
-  if (!recurrenceAnchorDate) {
+  if (!recurrenceAnchorDate||recurrenceAnchorDate>deliveryDate.dayStart) {
     return NextResponse.json(
       { error: "recurrenceAnchorDate must be a valid date" },
       { status: 400 }

@@ -1,3 +1,4 @@
+import {validDay} from "@/lib/vancouverDate";
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/db";
 import { auth } from "@/lib/auth";
@@ -25,7 +26,7 @@ export async function GET(
   const start = req.nextUrl.searchParams.get("start");
   const end = req.nextUrl.searchParams.get("end");
 
-  if (!start || !end) {
+  if (!validDay(start)||!validDay(end)||start>end) {
     return NextResponse.json(
       { error: "Start and end dates required" },
       { status: 400 }

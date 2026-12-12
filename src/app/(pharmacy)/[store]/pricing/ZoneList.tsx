@@ -33,16 +33,16 @@ export default function ZoneList({ zones, storeSlug, drivers }: { zones: Zone[];
   const [editPrice, setEditPrice] = useState("");
   const [loading, setLoading] = useState(false);
 
+  const [error,setError]=useState("");
   const updateZone = async (id: string, data: Record<string, unknown>) => {
     setLoading(true);
-    await fetch(`/api/${storeSlug}/zones/${id}`, {
+    setError("");try{const result=await fetch(`/api/${storeSlug}/zones/${id}`, {
       method: "PATCH",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(data),
     });
-    setLoading(false);
-    setEditingId(null);
-    router.refresh();
+    const reply=await result.json();if(!result.ok)throw Error(reply.error||"Price update failed");
+    setEditingId(null);router.refresh();}catch(e){setError(e instanceof Error?e.message:"Save failed. Please retry.")}finally{setLoading(false)}
   };
 
   return (
@@ -50,6 +50,7 @@ export default function ZoneList({ zones, storeSlug, drivers }: { zones: Zone[];
       <div className="px-6 py-4 border-b border-hairline">
         <h2 className={sectionTitle}>Delivery Zones</h2>
       </div>
+      {error&&<p role="alert">{error}</p>}
       {zones.length === 0 ? (
         <div className={cn(emptyState, "m-4")}>
           No delivery zones <span className="text-navy">configured</span> yet.

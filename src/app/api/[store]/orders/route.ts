@@ -1,3 +1,4 @@
+import {validDay} from "@/lib/vancouverDate";
 import { requireStoreAdmin } from "@/lib/storeAccess";
 import { NextRequest, NextResponse } from "next/server";
 import { createHash } from "node:crypto";
@@ -35,7 +36,7 @@ const createOrderSchema = z.object({
   deliveryPostalCode: z.string().min(1),
   deliveryAddressId: z.string().optional(),
   saveAddressToPatient: z.boolean().optional().default(false),
-  deliveryZoneId: z.string().min(1),
+  deliveryZoneId: z.string().min(1),reviewedPrice:z.number().optional(),
   instructions: z.string().optional().default(""),
   scheduledDate: z.string().min(1),
   assignedDriverId: z.string().optional(),
@@ -54,6 +55,7 @@ const SPOKE_AUDIT_UNAVAILABLE_MESSAGE =
   "Spoke dispatch audit is unavailable. Please confirm the Spoke database migration has run.";
 
 function getScheduledDateRange(value: string) {
+  if(!validDay(value))return null;
   const scheduledDate = new Date(value);
   if (Number.isNaN(scheduledDate.getTime())) return null;
 
@@ -168,6 +170,7 @@ export async function POST(
   // Driver assignment is mandatory for staff-created orders: every order must
   // leave the form with explicit routing (an in-house driver, or the Spoke
   // provider user — e.g. "Anchor" — which routes the order to Spoke).
+  if(data.reviewedPrice!==undefined&&data.reviewedPrice!==zone.price)return NextResponse.json({error:"The zone price changed. Refresh and confirm the new price."},{status:409});
   if (!data.assignedDriverId) {
     return NextResponse.json(
       { error: "A driver must be assigned before the order can be created" },
@@ -228,6 +231,7 @@ export async function POST(
     if (!addr) {
       return NextResponse.json({ error: "Invalid saved address" }, { status: 400 });
     }
+    if(deliveryAddress!==addr.address||deliveryCity!==addr.city||deliveryPostalCode!==addr.postalCode)return NextResponse.json({error:"The saved address changed. Review the current address before sending.",current:{address:addr.address,city:addr.city,postalCode:addr.postalCode}},{status:409});
     deliveryAddressId = addr.id;
     deliveryAddress = addr.address;
     deliveryCity = addr.city;
@@ -481,6 +485,7 @@ export async function POST(
         return NextResponse.json(winner, { status: 200 });
       }
     }
+    if(String(err).includes("REVIEW_CHANGED"))return NextResponse.json({error:"Address or price changed. Refresh and confirm."},{status:409});
     if(String(err).includes("DUPLICATE_") || (err instanceof Prisma.PrismaClientKnownRequestError && err.code==="P2002")) return conflict();
     throw err;
   }

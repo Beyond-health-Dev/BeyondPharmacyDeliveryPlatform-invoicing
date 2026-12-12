@@ -1,7 +1,6 @@
 import { prisma } from "@/lib/db";
 import { resolveStore } from "@/lib/store";
 import { notFound } from "next/navigation";
-import { recurringPeopleMatch } from "@/lib/recurringDuplicateGuard";
 import { getVancouverDeliveryDateInfo } from "@/lib/cron";
 import { externalDispatchRowView } from "@/lib/externalDispatchStatus";
 import { vancouverHour } from "@/lib/vancouverDate";
@@ -11,60 +10,21 @@ import OrdersPoller from "../orders/OrdersPoller";
 import DashboardView, { type DashboardDelivery } from "./DashboardView";
 
 const orderFields = {
-  id: true, createdAt: true, recurringOrderId: true, status: true, failedReason: true,
-  patientId: true, patientName: true, patientPhone: true,
-  deliveryAddress: true, deliveryCity: true, deliveryPostalCode: true,
+  id: true, createdAt: true, status: true, failedReason: true,
+  patientName: true,
+  deliveryAddress: true, deliveryCity: true,
   assignedDriver: { select: { name: true } },
 } satisfies Prisma.OrderSelect;
 
 const dispatchFields = {
   id: true, createdAt: true, status: true, spokeStopId: true,
-  workflowStep: true, scheduledDate: true,
+  needsReview:true,holdState:true,workflowStep: true, scheduledDate: true,
   patientName: true, deliveryAddress: true, deliveryCity: true, trackingLink: true,
   selectedProviderUser: { select: { name: true } },
 } satisfies Prisma.ExternalDispatchSelect;
 
 type DashboardOrder = Prisma.OrderGetPayload<{ select: typeof orderFields }>;
 type DashboardExternalDispatch = Prisma.ExternalDispatchGetPayload<{ select: typeof dispatchFields }>;
-
-function shouldReplaceDuplicateOrder(
-  existing: DashboardOrder,
-  candidate: DashboardOrder
-) {
-  if (existing.status === "CANCELLED" && candidate.status !== "CANCELLED") {
-    return true;
-  }
-  if (existing.status !== "CANCELLED" && candidate.status === "CANCELLED") {
-    return false;
-  }
-  return candidate.createdAt < existing.createdAt;
-}
-
-function dedupeRecurringDashboardOrders(orders: DashboardOrder[]) {
-  const displayOrders: DashboardOrder[] = [];
-
-  for (const order of orders) {
-    if (!order.recurringOrderId) {
-      displayOrders.push(order);
-      continue;
-    }
-
-    const duplicateIndex = displayOrders.findIndex(
-      (candidate) =>
-        !!candidate.recurringOrderId && recurringPeopleMatch(candidate, order)
-    );
-
-    if (duplicateIndex === -1) {
-      displayOrders.push(order);
-    } else if (shouldReplaceDuplicateOrder(displayOrders[duplicateIndex], order)) {
-      displayOrders[duplicateIndex] = order;
-    }
-  }
-
-  return displayOrders.sort(
-    (a, b) => b.createdAt.getTime() - a.createdAt.getTime()
-  );
-}
 
 function toDashboardDelivery(order: DashboardOrder): DashboardDelivery {
   return {
@@ -91,6 +51,7 @@ function toExternalDashboardDelivery(
   dispatch: DashboardExternalDispatch,
   clock: { todayKey: string; vancouverHour: number }
 ): DashboardDelivery {
+  const state=externalDispatchRowView(dispatch,clock);
   return {
     id: `external-${dispatch.id}`,
     patientName: dispatch.patientName,
@@ -103,7 +64,7 @@ function toExternalDashboardDelivery(
     createdAt: dispatch.createdAt,
     isExternal: true,
     externalDispatchId: dispatch.id,
-    ...externalDispatchRowView(dispatch, clock),
+    ...state,needsAttention:state.needsAttention||dispatch.needsReview||!!dispatch.holdState,
   };
 }
 
@@ -149,7 +110,7 @@ export default async function DashboardPage({
     }),
   ]);
   const todayOrders = [
-    ...dedupeRecurringDashboardOrders(rawTodayOrders).map(toDashboardDelivery),
+    ...rawTodayOrders.map(toDashboardDelivery),
     ...todayExternalDispatches.map((dispatch) => toExternalDashboardDelivery(dispatch, clock)),
   ].sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime());
 

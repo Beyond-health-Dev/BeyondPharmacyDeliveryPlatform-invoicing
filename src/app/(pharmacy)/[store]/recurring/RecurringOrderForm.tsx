@@ -93,7 +93,7 @@ export default function RecurringOrderForm({
   });
 
   const selectPatient = useCallback((patient: Patient) => {
-    setSelectedPatient(patient);
+    setManualZoneId(null);setSelectedDriverId("");setSelectedPatient(patient);
     setPatientPhone(patient.phone || "");
     setAddress(addressFromPatient(patient));
     setSaveAddress(false);
@@ -102,7 +102,7 @@ export default function RecurringOrderForm({
   }, []);
 
   const clearPatient = useCallback(() => {
-    setSelectedPatient(null);
+    setManualZoneId(null);setSelectedDriverId("");setSelectedPatient(null);
     setPatientNameFreeText("");
     setPatientPhone("");
     setAddress(EMPTY_ADDRESS);
@@ -117,7 +117,7 @@ export default function RecurringOrderForm({
   }, []);
 
   const handleAddressChange = useCallback((value: AddressValue) => {
-    setAddress(value);
+    setManualZoneId(null);setAddress(value);
     if (value.addressId) setSaveAddress(false);
   }, []);
 

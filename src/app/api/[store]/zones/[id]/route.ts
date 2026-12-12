@@ -36,7 +36,12 @@ export async function PATCH(
     }
     updateData.price = body.price;
   }
-  if (body.isActive !== undefined) updateData.isActive = body.isActive;
+  if(body.isActive===false){
+    const affected=await prisma.recurringOrder.count({where:{deliveryZoneId:id,storeId:store.id,isActive:true}});
+    if(affected)return NextResponse.json({error:"Move "+affected+" active profiles to another zone first."},{status:409});
+  }
+  if(body.defaultDriverId && !await prisma.user.findFirst({where:{id:body.defaultDriverId,storeId:store.id,isActive:true,role:"DRIVER"}}))return NextResponse.json({error:"Choose an active driver in this pharmacy."},{status:400});
+  if (typeof body.isActive ==="boolean") updateData.isActive = body.isActive;
   if ("defaultDriverId" in body) updateData.defaultDriverId = body.defaultDriverId || null;
 
   const zone = await prisma.deliveryZone.update({

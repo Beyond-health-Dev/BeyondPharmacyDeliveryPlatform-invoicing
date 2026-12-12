@@ -158,16 +158,18 @@ export default function NewOrderForm({
 
   const handleSelectPatient = useCallback((p: Patient) => {
     clearDuplicate();
+    setManualZoneId(null);setSelectedDriverId(preselectedDriverId);setDriverIsPreselected(!!preselectedDriverId);
     setSelectedPatient(p);
     setPatientPhone(p.phone ?? "");
     setAddress(addressFromPatient(p));
     setSaveAddress(false);
     setPreferredAddressId(p.matchedAddressId ?? null);
     setEditingSavedAddress(false);
-  }, [clearDuplicate]);
+  }, [clearDuplicate,preselectedDriverId]);
 
   const handleClearPatient = useCallback(() => {
     clearDuplicate();
+    setManualZoneId(null);setSelectedDriverId(preselectedDriverId);setDriverIsPreselected(!!preselectedDriverId);
     setSelectedPatient(null);
     setPatientNameFreeText("");
     setPatientPhone("");
@@ -175,7 +177,7 @@ export default function NewOrderForm({
     setSaveAddress(false);
     setPreferredAddressId(null);
     setEditingSavedAddress(false);
-  }, [clearDuplicate]);
+  }, [clearDuplicate,preselectedDriverId]);
 
   const handleFreeTextName = useCallback((name: string) => {
     clearDuplicate();
@@ -185,7 +187,7 @@ export default function NewOrderForm({
 
   const handleAddressChange = useCallback((v: AddressValue) => {
     clearDuplicate();
-    setAddress(v);
+    setManualZoneId(null);setAddress(v);
     if (v.addressId) setSaveAddress(false);
   }, [clearDuplicate]);
 
@@ -207,7 +209,7 @@ export default function NewOrderForm({
     deliveryPostalCode: address.postalCode,
     deliveryAddressId: address.addressId,
     saveAddressToPatient: saveAddress,
-    deliveryZoneId: selectedZoneId,
+    deliveryZoneId: selectedZoneId,reviewedPrice:selectedZone?.price,
     assignedDriverId: selectedDriverId,
     instructions,
     scheduledDate,

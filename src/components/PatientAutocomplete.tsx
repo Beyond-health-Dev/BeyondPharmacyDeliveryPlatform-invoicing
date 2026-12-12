@@ -19,7 +19,7 @@ function PatientAutocompleteInner({
   onClear,
   onFreeTextChange,
 }: Props) {
-  const { query, setQuery, results, loading, selectPatient } = usePatientSearch(storeSlug);
+  const { query, setQuery, results, loading, selectPatient,clearPatient } = usePatientSearch(storeSlug);
   const [dismissed, setDismissed] = useState(false);
   const [activeIndex, setActiveIndex] = useState(-1);
   const wrapRef = useRef<HTMLDivElement>(null);
@@ -61,7 +61,7 @@ function PatientAutocompleteInner({
   };
 
   const handleClear = () => {
-    setQuery("");
+    clearPatient();
     setDismissed(false);
     setActiveIndex(-1);
     onClear();

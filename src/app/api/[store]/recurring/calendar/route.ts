@@ -1,3 +1,4 @@
+import {validDay} from "@/lib/vancouverDate";
 import { NextRequest, NextResponse } from "next/server";
 import { requireStoreAdmin } from "@/lib/storeAccess";
 import { prisma } from "@/lib/db";
@@ -14,6 +15,7 @@ const MAX_RANGE_DAYS = 93;
 const MS_PER_DAY = 24 * 60 * 60 * 1000;
 
 function parseDateParam(value: string | null) {
+  if(!validDay(value))return null;
   if (!value) return null;
 
   const date = new Date(`${value}T00:00:00.000Z`);

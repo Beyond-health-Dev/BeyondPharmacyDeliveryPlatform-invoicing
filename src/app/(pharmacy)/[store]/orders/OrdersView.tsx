@@ -16,7 +16,7 @@ import {
 export const ORDER_STATUS_FILTERS = [
   "PENDING",
   "ASSIGNED",
-  "SUBMITTED",
+  "SUBMITTED","STOP_CREATED","ALLOCATED","DEPARTED","DISPATCH_FAILED",
   "PICKED_UP",
   "IN_TRANSIT",
   "DELIVERED",
@@ -65,7 +65,7 @@ export default function OrdersView({
   storeSlug,
   status,
   search,
-  limit,
+  nextHref,filteredTotal,
   total,
   orderCount,
   groupedOrders,
@@ -77,6 +77,7 @@ export default function OrdersView({
   status: string | undefined;
   search: string;
   limit: number;
+ nextHref?:string;filteredTotal?:number;
   total: number;
   orderCount: number;
   groupedOrders: Record<string, SerializedOrder[]>;
@@ -131,6 +132,7 @@ export default function OrdersView({
       </nav>
 
       {/* Grouped Orders */}
+      {filteredTotal!==undefined&&<p className="mb-3 text-sm text-muted" role="status">Showing {orderCount} of {filteredTotal} matching orders</p>}
       {orderCount === 0 ? (
         <div className={emptyState}>
           {search ? `No orders found for "${search}".` : <>No orders <span className="text-navy">found</span>.</>}
@@ -148,13 +150,13 @@ export default function OrdersView({
       )}
 
       {/* Load More */}
-      {limit < total && (
+      {nextHref && (
         <div className="mt-4 text-center">
           <Link
-            href={`/${storeSlug}/orders?limit=${limit + 100}${status ? `&status=${status}` : ""}${search ? `&search=${encodeURIComponent(search)}` : ""}`}
+            href={nextHref}
             className={cn(secondaryButton, "inline-block")}
           >
-            Load More ({total - limit} remaining)
+            Next orders
           </Link>
         </div>
       )}
