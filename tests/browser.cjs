@@ -185,11 +185,16 @@ async function main() {
     const complete = driverPage.getByRole("button", { name: "Complete listed deliveries" });
     assert.ok(await complete.isDisabled());
     await driverPage.getByRole("checkbox", { name: /I confirm I picked up/ }).check();
+    const batchResponse = driverPage.waitForResponse(
+      (r) => r.url().endsWith("/orders/batch-deliver") && r.request().method() === "POST",
+    );
     await complete.click();
-    await driverPage
-      .getByText(/1 order.*marked as delivered/)
-      .first()
-      .waitFor();
+    const receipt = await batchResponse;
+    assert.equal(receipt.status(), 200);
+    assert.deepEqual(await receipt.json(), { updated: 1 });
+    assert.equal((await db.order.findUniqueOrThrow({ where: { id: newOrder.id } })).status, "DELIVERED");
+    await driverPage.getByRole("button", { name: /Batch Deliver/ }).waitFor({ state: "hidden" });
+    await driverPage.getByText("1 order marked as delivered.").first().waitFor();
     assert.equal((await db.order.findUniqueOrThrow({ where: { id: "mobile1" } })).status, "ASSIGNED");
     await driverPage.context().close();
     await go(a, "/surrey/invoices");

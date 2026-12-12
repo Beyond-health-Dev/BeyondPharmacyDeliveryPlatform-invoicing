@@ -451,6 +451,11 @@ model DeliveryEvent {
 }
 
 model SpokeInbox {
+ dispatchId String?
+ storeId String?
+ attemptAt DateTime?
+ attemptStatus String?
+ @@index([storeId,dispatchId,attemptAt])
  fingerprint String @id
  receivedAt DateTime @default(now())
  payload Json

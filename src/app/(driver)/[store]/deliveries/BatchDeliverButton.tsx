@@ -48,24 +48,34 @@ export default function BatchDeliverButton({
     }
   };
 
+  // Keep the receipt mounted after refresh removes the last matching stop.
+  if (!items.length && result === null && !showModal && !error) return null;
   return (
     <div className="mb-4">
       {error && <p className="mb-2 text-xs text-danger font-semibold">{error}</p>}
       {result !== null && (
-        <p className="mb-2 text-xs text-navy font-semibold">{result} order(s) marked as delivered.</p>
+        <p role="status" className="mb-2 text-xs text-navy font-semibold">
+          {result} {result === 1 ? "order" : "orders"} marked as delivered.
+        </p>
       )}
-      <button
-        onClick={() => {
-          setResult(null);
-          setReview(items);
-          setConfirmed(false);
-          setError("");
-          setShowModal(true);
-        }}
-        className={primaryButtonFull}
-      >
-        Batch Deliver ({items.length})
-      </button>
+      {items.length > 500 ? (
+        <p>Use search to review up to 500 deliveries at a time.</p>
+      ) : (
+        items.length > 0 && (
+          <button
+            onClick={() => {
+              setResult(null);
+              setReview(items);
+              setConfirmed(false);
+              setError("");
+              setShowModal(true);
+            }}
+            className={primaryButtonFull}
+          >
+            Batch Deliver ({items.length})
+          </button>
+        )
+      )}
       <ConfirmModal
         open={showModal}
         title={"Confirm " + review.length + " deliveries"}

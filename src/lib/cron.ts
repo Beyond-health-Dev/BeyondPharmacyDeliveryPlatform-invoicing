@@ -465,9 +465,13 @@ export async function generateRecurringOrders(
 
   const chunk: Prisma.OrderCreateManyInput[] = [];
   const failedProfiles: string[] = [];
+  const deferredProfiles: string[] = [];
+  const sends: Array<{ profileId: string; send: () => Promise<void> }> = [];
+
   async function flush(batch: Prisma.OrderCreateManyInput[]): Promise<void> {
     if (!batch.length) return;
     if (Date.now() - startedAt > timeBudgetMs) {
+      deferredProfiles.push(...batch.flatMap((r) => (r.recurringOrderId ? [r.recurringOrderId] : [])));
       unprocessed += batch.length;
       return;
     }
@@ -505,6 +509,7 @@ export async function generateRecurringOrders(
     // sets + Spoke idempotency keys make a re-run resume exactly where this
     // left off, so nothing is lost — staff just need to know to re-run.
     if (Date.now() - startedAt > timeBudgetMs) {
+      deferredProfiles.push(...recurringOrders.slice(processedCount).map((p) => p.id));
       unprocessed += recurringOrders.length - processedCount;
       console.warn(
         `[CRON] Generation time budget reached — ${unprocessed} profile(s) left unprocessed; ${
@@ -604,76 +609,79 @@ export async function generateRecurringOrders(
     const selectedDriverId = validDriverId(effective, recurring.storeId);
 
     if (isSelectedSpokeProvider(selectedDriverId)) {
-      if (Date.now() + 9000 > startedAt + timeBudgetMs) {
-        unprocessed++;
-        continue;
-      }
-      try {
-        const result = await dispatchOrderToSpoke({
-          idempotencyKey:
-            buildRecurringSpokeIdempotencyKey(recurring.id, deliveryDate.dateKey) +
-            (approved.has(recurring.id) ? ":after:" + approved.get(recurring.id) : ""),
-          patientId: recurring.patientId,
-          store: {
-            id: recurring.store.id,
-            slug: recurring.store.slug,
-            name: recurring.store.name,
-          },
-          selectedProviderUser: effective
-            ? {
-                id: effective.id,
-                name: effective.name ?? "Anchor",
-                email: effective.email ?? "",
-              }
-            : null,
-          patientName: recurring.patientName,
-          patientPhone: recurring.patientPhone,
-          deliveryAddress: recurring.deliveryAddress,
-          deliveryCity: recurring.deliveryCity,
-          deliveryPostalCode: recurring.deliveryPostalCode,
-          deliveryAddressId: null,
-          deliveryZoneId: recurring.deliveryZoneId,
-          deliveryZoneName: recurring.deliveryZone.name,
-          priceAtCreation: recurring.deliveryZone.price,
-          instructions: recurring.instructions,
-          scheduledDate: deliveryDate.dayStart,
-          scheduledDateKey: deliveryDate.dateKey,
-          createdById: recurring.createdById,
-        });
+      // Queue the handoff only after applying identity and hold precedence.
+      // Fast internal inserts must finish even when Anchor is slow.
+      sends.push({
+        profileId: recurring.id,
+        send: async () => {
+          try {
+            const result = await dispatchOrderToSpoke({
+              idempotencyKey:
+                buildRecurringSpokeIdempotencyKey(recurring.id, deliveryDate.dateKey) +
+                (approved.has(recurring.id) ? ":after:" + approved.get(recurring.id) : ""),
+              patientId: recurring.patientId,
+              store: {
+                id: recurring.store.id,
+                slug: recurring.store.slug,
+                name: recurring.store.name,
+              },
+              selectedProviderUser: effective
+                ? {
+                    id: effective.id,
+                    name: effective.name ?? "Anchor",
+                    email: effective.email ?? "",
+                  }
+                : null,
+              patientName: recurring.patientName,
+              patientPhone: recurring.patientPhone,
+              deliveryAddress: recurring.deliveryAddress,
+              deliveryCity: recurring.deliveryCity,
+              deliveryPostalCode: recurring.deliveryPostalCode,
+              deliveryAddressId: null,
+              deliveryZoneId: recurring.deliveryZoneId,
+              deliveryZoneName: recurring.deliveryZone.name,
+              priceAtCreation: recurring.deliveryZone.price,
+              instructions: recurring.instructions,
+              scheduledDate: deliveryDate.dayStart,
+              scheduledDateKey: deliveryDate.dateKey,
+              createdById: recurring.createdById,
+            });
 
-        existingSet.add(recurring.id);
-        if (result.alreadyDispatched) {
-          existing++;
-          console.log(`[CRON] Spoke dispatch already exists for ${recurring.id} today`);
-        } else {
-          created++;
-          console.log(`[CRON] Sent recurring order for ${recurring.id} (${recurring.storeId}) to Spoke`);
-        }
-      } catch (err) {
-        failed++;
-        failedProfiles.push(recurring.id);
-        console.warn(
-          `[CRON] Failed to send recurring order for ${recurring.id} to Spoke:`,
-          err instanceof Error ? err.name : "OperationError",
-        );
-        skipped++;
-        // Surface the miss to pharmacy staff — a log line alone means this
-        // patient's delivery is silently lost for the day.
-        try {
-          await prisma.notification.create({
-            data: {
-              type: "SPOKE_DISPATCH_FAILED",
-              message: `Today's recurring order for ${recurring.patientName} (${recurring.deliveryAddress}, ${recurring.deliveryCity}) needs review. Check Orders and confirm the stop with Anchor before retrying.`,
-              storeId: recurring.storeId,
-            },
-          });
-        } catch (notifyErr) {
-          console.error(
-            "[CRON] Failed to record Spoke dispatch failure notification:",
-            notifyErr instanceof Error ? notifyErr.name : "OperationError",
-          );
-        }
-      }
+            existingSet.add(recurring.id);
+            if (result.alreadyDispatched) {
+              existing++;
+              console.log(`[CRON] Spoke dispatch already exists for ${recurring.id} today`);
+            } else {
+              created++;
+              console.log(`[CRON] Sent recurring order for ${recurring.id} (${recurring.storeId}) to Spoke`);
+            }
+          } catch (err) {
+            failed++;
+            failedProfiles.push(recurring.id);
+            console.warn(
+              `[CRON] Failed to send recurring order for ${recurring.id} to Spoke:`,
+              err instanceof Error ? err.name : "OperationError",
+            );
+            skipped++;
+            // Surface the miss to pharmacy staff — a log line alone means this
+            // patient's delivery is silently lost for the day.
+            try {
+              await prisma.notification.create({
+                data: {
+                  type: "SPOKE_DISPATCH_FAILED",
+                  message: `Today's recurring order for ${recurring.patientName} (${recurring.deliveryAddress}, ${recurring.deliveryCity}) needs review. Check Orders and confirm the stop with Anchor before retrying.`,
+                  storeId: recurring.storeId,
+                },
+              });
+            } catch (notifyErr) {
+              console.error(
+                "[CRON] Failed to record Spoke dispatch failure notification:",
+                notifyErr instanceof Error ? notifyErr.name : "OperationError",
+              );
+            }
+          }
+        },
+      });
       continue;
     }
 
@@ -729,6 +737,14 @@ export async function generateRecurringOrders(
     if (chunk.length === 100) await flush(chunk.splice(0));
   }
   await flush(chunk);
+  for (const job of sends) {
+    if (Date.now() + 9000 > startedAt + timeBudgetMs) {
+      deferredProfiles.push(job.profileId);
+      unprocessed++;
+      continue;
+    }
+    await job.send();
+  }
 
   for (const [storeId, count] of misconfiguredByStore) {
     try {
@@ -779,7 +795,7 @@ export async function generateRecurringOrders(
     where: { id: run.id },
     data: {
       status: result.failed || unprocessed || result.misconfigured ? "PARTIAL" : "DONE",
-      result: { ...result, failedProfiles, releaseFailures },
+      result: { ...result, failedProfiles, releaseFailures, deferredProfiles },
     },
   });
   return result;

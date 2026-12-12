@@ -201,7 +201,49 @@ async function main() {
     select: { id: true, createdAt: true },
     take: 100,
   });
-  console.log("Newest 100 absent", ordered.filter((o) => !top.some((z) => z.id === o.id)).length);
+  console.log(
+    "Old date-only ordering omitted",
+    ordered.filter((o) => !top.some((z) => z.id === o.id)).length,
+  );
+  const { orderPageSort, afterOrderCursor, orderCursor } = load("./src/lib/orderPage.ts");
+  const select = { id: true, scheduledDate: true, createdAt: true };
+  const expected = await db.$queryRawUnsafe(
+    `SELECT id FROM (SELECT id, "scheduledDate", "createdAt",false AS courier FROM "Order" WHERE "storeId"='1' UNION ALL SELECT id, "scheduledDate", "createdAt",true FROM "ExternalDispatch" WHERE "storeId"='1' AND provider='SPOKE') entries ORDER BY "scheduledDate" DESC, "createdAt" DESC, courier ASC, id DESC LIMIT 400`,
+  );
+  const ids = [];
+  let boundary;
+  for (let i = 0; i < 4; i++) {
+    const internal = await db.order.findMany({
+      where: { storeId, ...afterOrderCursor(boundary, false) },
+      orderBy: orderPageSort,
+      take: 101,
+      select,
+    });
+    const partner = await db.externalDispatch.findMany({
+      where: { ...where, ...afterOrderCursor(boundary, true) },
+      orderBy: orderPageSort,
+      take: 101,
+      select,
+    });
+    const combined = [
+      ...internal.map((row) => ({ ...row, externalDispatchId: null })),
+      ...partner.map((row) => ({ ...row, externalDispatchId: row.id })),
+    ]
+      .sort(
+        (a, b) =>
+          +b.scheduledDate - +a.scheduledDate ||
+          +b.createdAt - +a.createdAt ||
+          Number(!!a.externalDispatchId) - Number(!!b.externalDispatchId),
+      )
+      .slice(0, 100);
+    ids.push(...combined.map((r) => r.id));
+    boundary = orderCursor(combined.at(-1));
+  }
+  require("node:assert/strict").deepEqual(
+    ids,
+    expected.map((x) => x.id),
+  );
+  console.log("H34 mixed pages verified", ids.length);
   for (const n of process.argv.includes("--search-only") ? [] : [100, 500, 1000]) {
     const prev = await db.recurringOrder.count();
     if (prev < n)
@@ -239,6 +281,20 @@ async function main() {
       );
       require("node:assert/strict").equal(result.created, n);
     }
+  }
+  if (!process.argv.includes("--search-only")) {
+    await exec(
+      `UPDATE "ExternalDispatch" SET status='SUBMITTED',"submittedAt"=now()-interval '2 hours',"nextCheckAt"=NULL WHERE id IN (SELECT 'd'||i FROM generate_series(1,500) i)`,
+    );
+    const { sweep } = load("./src/lib/reconcile.ts");
+    sql = [];
+    const result = await sweep(new Date("2026-12-13T05:00:00Z"));
+    const statements = sql.length;
+    const assert = require("node:assert/strict");
+    assert.equal(result.examined, 500);
+    assert.ok(statements < 15, "Monitoring must not issue per-row queries");
+    assert.equal(await db.notification.count({ where: { type: "SPOKE_DISPATCH_STALLED" } }), 500);
+    console.log("Monitoring", result.examined, "rows", statements, "statements");
   }
 }
 main()

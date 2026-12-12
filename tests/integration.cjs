@@ -634,6 +634,110 @@ async function main() {
     await db.externalDispatch.findUnique({ where: { id: failing.id } }),
     "C08 failed attempt retained",
   );
+  const successEvent = { ...failure, deliveryInfo: { succeeded: true } };
+  const successAt = new Date(Date.now() + 1000);
+  await signed("stop.attempted_delivery", successEvent, successAt.toISOString());
+  await signed("stop.attempted_delivery", successEvent, successAt.toISOString());
+  const outcomes = await db.spokeInbox.findMany({
+    where: { dispatchId: failing.id, state: "DONE", attemptAt: { not: null } },
+    orderBy: { attemptAt: "asc" },
+  });
+  assert.deepEqual(
+    outcomes.map((r) => r.attemptStatus),
+    ["DELIVERY_FAILED", "DELIVERED"],
+    "H13 preserves both attempts",
+  );
+  assert.ok(outcomes.every((x) => x.payload === null));
+  const finalSuccess = await db.externalDispatch.findUniqueOrThrow({ where: { id: failing.id } });
+  assert.equal(+finalSuccess.deliveredAt, +successAt);
+  assert.equal(finalSuccess.failedAt, null);
+  const daily = {
+    ...profile,
+    storeId: "A",
+    isOnHold: false,
+    holdEnd: null,
+    assignedDriverId: "dA",
+    deliveryZoneId: "zA",
+    createdById: "adminA",
+  };
+  const agent = await db.user.create({
+    data: {
+      storeId: "A",
+      name: "Partner",
+      email: crypto.randomUUID() + "@example.invalid",
+      passwordHash,
+      role: "DRIVER",
+      provider: "SPOKE",
+    },
+  });
+  process.env.SPOKE_PROVIDER_USER_IDS = "anchor," + agent.id;
+  const partner = await db.recurringOrder.create({
+    data: {
+      ...daily,
+      patientName: "Dispatch " + rid,
+      deliveryAddress: "Courier " + rid,
+      assignedDriverId: agent.id,
+    },
+  });
+  const house = await db.recurringOrder.create({
+    data: { ...daily, patientName: "Internal " + rid, deliveryAddress: "Internal " + rid },
+  });
+  const limited = await clock.generateRecurringOrders(new Date(), { storeId: "A", timeBudgetMs: 6000 });
+  assert.ok(limited.unprocessed >= 1);
+  assert.equal(
+    await db.order.count({ where: { recurringOrderId: house.id } }),
+    1,
+    "H14 a deferred courier does not starve in-house deliveries",
+  );
+  const partialRun = await db.generationRun.findFirstOrThrow({
+    where: { storeId: "A", status: "PARTIAL" },
+    orderBy: { updatedAt: "desc" },
+  });
+  assert.ok(partialRun.result.deferredProfiles.includes(partner.id));
+  const continued = await clock.generateRecurringOrders(new Date(), { profileId: partner.id, storeId: "A" });
+  assert.equal(continued.created, 1);
+  assert.equal(await db.externalDispatch.count({ where: { profileId: partner.id } }), 1);
+
+  const { sweep } = require("../src/lib/reconcile.ts");
+  const now = new Date();
+  const lagging = await db.externalDispatch.create({
+    data: {
+      ...copy,
+      status: "SUBMITTED",
+      spokeStopId: null,
+      trackingLink: null,
+      idempotencyKey: crypto.randomUUID(),
+      deliveryAddress: crypto.randomUUID(),
+      scheduledDate: dayStart,
+      submittedAt: new Date(+now - 3660000),
+      resolvedAt: null,
+      workflowStep: null,
+      needsReview: false,
+      sendToken: null,
+      leaseUntil: null,
+      nextCheckAt: null,
+    },
+  });
+  const key = { incidentKey: "dispatch:" + lagging.id };
+  await Promise.all([sweep(now), sweep(now)]);
+  assert.equal(await db.notification.count({ where: key }), 1, "H12 one warning across concurrent sweeps");
+  await db.notification.update({ where: key, data: { isRead: true } });
+  const later = new Date(+now + 300000);
+  await sweep(later);
+  const warning = await db.notification.findUniqueOrThrow({ where: key });
+  const dayKey = require("../src/lib/vancouverDate.ts");
+  if (
+    dayKey.vancouverHour(now) < 20 &&
+    dayKey.vancouverHour(later) < 20 &&
+    dayKey.vancouverTodayKey(now) === dayKey.vancouverTodayKey(later)
+  )
+    assert.equal(warning.isRead, true, "Repeated checking preserves acknowledgement");
+  await db.externalDispatch.update({
+    where: { id: lagging.id },
+    data: { status: "DELIVERED", resolvedAt: new Date() },
+  });
+  await sweep(later);
+  assert.ok((await db.notification.findUniqueOrThrow({ where: key })).resolvedAt, "Close resolved incident");
   // CHECKS
   console.log("PostgreSQL route checks passed");
 }

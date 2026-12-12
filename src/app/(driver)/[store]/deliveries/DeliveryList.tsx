@@ -148,8 +148,12 @@ export default function DeliveryList({
 
   return (
     <div>
-      {isToday && batch.length > 0 && eligibleForBatchDeliver > 0 && (
-        <BatchDeliverButton storeSlug={storeSlug} items={batch} />
+      {isToday && (
+        <BatchDeliverButton
+          key={storeSlug + selectedDate}
+          storeSlug={storeSlug}
+          items={eligibleForBatchDeliver > 0 ? batch : []}
+        />
       )}
 
       {/* Search bar */}

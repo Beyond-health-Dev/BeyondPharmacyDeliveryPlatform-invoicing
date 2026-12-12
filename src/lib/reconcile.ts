@@ -4,6 +4,27 @@ import { processInbox } from "./spokeInbox";
 import { vancouverTodayKey, vancouverHour } from "./vancouverDate";
 import { readStopEvidence, getSpokeTrackingUrl, deleteSpokeUnassignedStop, getSpokeConfig } from "./spoke";
 
+const monitorSelect = {
+  id: true,
+  storeId: true,
+  revision: true,
+  patientName: true,
+  patientId: true,
+  idempotencyKey: true,
+  status: true,
+  holdState: true,
+  workflowStep: true,
+  needsReview: true,
+  createdAt: true,
+  submittedAt: true,
+  scheduledDate: true,
+  trackingLink: true,
+  updatedAt: true,
+  leaseUntil: true,
+  sendToken: true,
+  spokeStopId: true,
+} as const;
+type Monitored = Pick<ExternalDispatch, keyof typeof monitorSelect>;
 export function dispatchProblem(
   d: Pick<
     ExternalDispatch,
@@ -48,7 +69,7 @@ export function dispatchProblem(
     return "Tracking link missing";
   return null;
 }
-async function recordWithdrawal(d: ExternalDispatch, revision: number, now: Date) {
+async function recordWithdrawal(d: Monitored, revision: number, now: Date) {
   return prisma.$transaction(async (tx) => {
     const closed = await tx.externalDispatch.updateMany({
       where: { id: d.id, storeId: d.storeId, revision, status: d.status },
@@ -73,7 +94,7 @@ async function recordWithdrawal(d: ExternalDispatch, revision: number, now: Date
     return true;
   });
 }
-export async function checkStop(d: ExternalDispatch, now = new Date()) {
+export async function checkStop(d: Monitored, now = new Date()) {
   const where = { id: d.id, storeId: d.storeId, revision: d.revision };
   if (d.sendToken && d.leaseUntil && d.leaseUntil > now) return false;
   const withdrawn = d.holdState === "WITHDRAWAL_REQUESTED";
@@ -232,56 +253,87 @@ export async function sweep(now = new Date()) {
     },
     orderBy: [{ nextCheckAt: { sort: "asc", nulls: "first" } }, { id: "asc" }],
     take: 500,
+    select: monitorSelect,
   });
-  let reads = 0;
-  for (const row of rows) {
+  const checks = rows.map((row) => {
     const stale =
       (!!row.leaseUntil && row.leaseUntil <= now) ||
       (row.workflowStep === "SENDING" && +now - +row.updatedAt > 120000);
     const problem = stale
       ? "Send interrupted. Verify the stop before replacement"
       : dispatchProblem(row, now);
-    const incidentKey = "dispatch:" + row.id;
-    if (problem) {
-      const message = problem + " · " + row.patientName + " · " + row.id;
-      const old = await prisma.notification.findUnique({ where: { incidentKey } });
-      if (!old || old.message !== message || old.resolvedAt)
-        await prisma.notification.upsert({
-          where: { incidentKey },
-          create: { storeId: row.storeId, incidentKey, message, type: "SPOKE_DISPATCH_STALLED" },
-          update: { message, isRead: false, resolvedAt: null },
-        });
-    } else {
-      await prisma.notification.updateMany({
-        where: { incidentKey, resolvedAt: null },
-        data: { resolvedAt: now },
-      });
+
+    // Holds already have a dedicated, actionable return task.
+    const message = problem && !row.holdState ? problem + " · " + row.patientName + " · " + row.id : null;
+    const priority =
+      row.holdState === "WITHDRAWAL_REQUESTED" && ["SCHEDULED", "SUBMITTED"].includes(row.status)
+        ? 0
+        : row.holdState || ["CANCELLED", "DELIVERED"].includes(row.status)
+          ? null
+          : stale || row.status === "STOP_CREATED" || (row.status === "PENDING" && problem)
+            ? 1
+            : !row.trackingLink && row.spokeStopId
+              ? 2
+              : null;
+    return { row, stale, message, priority };
+  });
+  // Preserve oldest-first ordering within a priority. Rotate the remaining
+  // lookups ahead of rows already checked, even when a link never appears.
+  const candidates = checks
+    .filter((c) => c.priority !== null)
+    .sort((a, b) => a.priority! - b.priority!)
+    .slice(0, 10);
+  const selected = new Set(candidates.map((c) => c.row.id));
+  const batch = checks.map(({ row, stale, message, priority }, position) => ({
+    id: row.id,
+    revision: row.revision,
+    stale,
+    message,
+    // Use the current queue position to break ties. Resetting all deferred
+    // rows to the same timestamp would keep sorting the same IDs first.
+    due: new Date(+now + (priority !== null && !selected.has(row.id) ? 60000 : 240000) + position),
+  }));
+  // Updating the monitor timestamp and its Activity incident is atomic. A
+  // more recent webhook or a concurrent sweep wins without a stale alert.
+  const checked = batch.length
+    ? await prisma.$queryRaw<{ id: string }[]>`
+    WITH input AS (
+      SELECT * FROM jsonb_to_recordset(${JSON.stringify(batch)}::jsonb)
+        AS x(id text, revision int, stale boolean, message text, due timestamp)
+    ), checked AS (
+      UPDATE "ExternalDispatch" d
+      SET "nextCheckAt"=x.due, "needsReview"=(d."needsReview" OR x.stale)
+      FROM input x
+      WHERE d.id=x.id AND d.revision=x.revision
+        AND (d."nextCheckAt" IS NULL OR d."nextCheckAt"<=${now})
+      RETURNING d.id,d."storeId",x.message
+    ), resolved AS (
+      UPDATE "Notification" n SET "resolvedAt"=${now}
+      FROM checked c
+      WHERE n."incidentKey"='dispatch:'||c.id AND n."storeId"=c."storeId"
+        AND n."resolvedAt" IS NULL AND c.message IS NULL
+    ), opened AS (
+      INSERT INTO "Notification" AS n(id,"storeId","incidentKey",type,message,"createdAt")
+      SELECT gen_random_uuid()::text,c."storeId",'dispatch:'||c.id,'SPOKE_DISPATCH_STALLED',c.message,${now}
+      FROM checked c WHERE c.message IS NOT NULL
+      ON CONFLICT ("incidentKey") DO UPDATE SET message=EXCLUDED.message,
+        "isRead"=false,"resolvedAt"=NULL,"createdAt"=EXCLUDED."createdAt"
+      WHERE n."storeId"=EXCLUDED."storeId" AND
+        (n."resolvedAt" IS NOT NULL OR n.message IS DISTINCT FROM EXCLUDED.message)
+    ) SELECT id FROM checked
+  `
+    : [];
+  const claimed = new Set(checked.map((row) => row.id));
+  let reads = 0;
+  for (const { row } of candidates) {
+    if (Date.now() >= deadline) break;
+    if (!claimed.has(row.id)) continue;
+    reads++;
+    try {
+      await checkStop(row, now);
+    } catch {
+      // Retry reads only. Never infer withdrawal from a 404.
     }
-    if (
-      stale ||
-      row.holdState === "WITHDRAWAL_REQUESTED" ||
-      row.status === "STOP_CREATED" ||
-      (row.status === "PENDING" && problem) ||
-      (!row.trackingLink && row.spokeStopId && row.status !== "CANCELLED")
-    ) {
-      if (reads < 10 && Date.now() < deadline) {
-        reads++;
-        try {
-          await checkStop(row, now);
-        } catch {
-          /* Retry the read only. Never infer removal from 404. */
-        }
-      }
-    }
-    // Bookkeeping must not increment the delivery revision or keep an expired send alive.
-    await prisma.$executeRawUnsafe(
-      'UPDATE "ExternalDispatch" SET "nextCheckAt"=$1, "needsReview"= ("needsReview" OR $2) WHERE id=$3 AND revision=$4',
-      new Date(+now + 240000),
-      stale,
-      row.id,
-      row.revision,
-    );
-    if (Date.now() > deadline) break;
   }
   const pending = await prisma.spokeInbox.count({
     where: { state: "PENDING", receivedAt: { lte: new Date(+now - 900000) } },

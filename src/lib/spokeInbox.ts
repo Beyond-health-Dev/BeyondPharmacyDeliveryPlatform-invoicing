@@ -48,7 +48,7 @@ function readSellerOrderId(data: Record<string, unknown>) {
 
 export async function processInbox(fingerprint: string, event: unknown) {
   return prisma.$transaction(async (tx) => {
-    const response = await apply(tx, event);
+    const response = await apply(tx, event, fingerprint);
     const result = await response.clone().json();
     const retry = result.raced || (result.matched === 0 && !result.ignored);
     await tx.spokeInbox.update({
@@ -64,7 +64,7 @@ export async function processInbox(fingerprint: string, event: unknown) {
     return response;
   });
 }
-async function apply(prisma: Prisma.TransactionClient, event: unknown) {
+async function apply(prisma: Prisma.TransactionClient, event: unknown, fingerprint: string) {
   const eventPayload = objectPayload(event);
   const eventType = typeof eventPayload?.type === "string" ? eventPayload.type : "";
   const data = objectPayload(eventPayload?.data) ?? {};
@@ -149,6 +149,20 @@ async function apply(prisma: Prisma.TransactionClient, event: unknown) {
       },
     });
     if (!dispatch) return NextResponse.json({ ok: true, matched: 0 });
+    // Keep the original attempt history when a later success clears failedAt
+    // or an older failure arrives after the successful event. Raw payloads
+    // can then be discarded without losing the delivery timeline.
+    if (eventType === "stop.attempted_delivery") {
+      await prisma.spokeInbox.update({
+        where: { fingerprint },
+        data: {
+          dispatchId: dispatch.id,
+          storeId: dispatch.storeId,
+          attemptAt: when,
+          attemptStatus: mapped.status,
+        },
+      });
+    }
     if (
       dispatch.status === "DELIVERED" ||
       isTrackingOnly ||
