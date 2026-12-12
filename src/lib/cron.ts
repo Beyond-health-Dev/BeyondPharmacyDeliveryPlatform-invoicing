@@ -19,9 +19,6 @@ const MS_PER_WEEK = 7 * 24 * 60 * 60 * 1000;
 // Stop the generation run before the platform's 60s function limit kills it
 // mid-loop (Spoke's 5 req/s write cap makes large dispatch batches slow).
 const GENERATION_TIME_BUDGET_MS = 50_000;
-// A waiting order marked as being sent more recently than this is another
-// release run's; an older mark is a send that was cut short.
-const IN_FLIGHT_WINDOW_MS = 2 * 60 * 1000;
 
 let initialized = false;
 
@@ -34,11 +31,12 @@ export function initCronJobs() {
       "[CRON] Skipping in-process schedulers on Vercel; Vercel Cron handles generation and cleanup."
     );
   } else {
+    cron.schedule("*/5 * * * *",async()=>{await (await import("./reconcile")).sweep()});
     // Run every day at 6:00 AM to generate orders from recurring templates
     cron.schedule("0 6 * * *", async () => {
       console.log("[CRON] Generating recurring orders...");
       await generateRecurringOrders();
-    });
+    },{timezone:DELIVERY_TIME_ZONE});
 
     // Run every day at 2:00 AM to purge old invoiced records (3-month retention).
     // On Vercel this timer would never fire (instances are frozen between
@@ -229,6 +227,16 @@ export async function generateRecurringOrders(
   opts: RecurringGenerationOptions = {}
 ): Promise<RecurringGenerationResult> {
   const deliveryDate = getVancouverDeliveryDateInfo(now);
+  if(!opts.storeId){
+    const stores=await prisma.store.findMany({where:{isActive:true},select:{id:true}});
+    const totals:RecurringGenerationResult={dateKey:deliveryDate.dateKey,total:0,due:0,created:0,existing:0,skipped:0,released:0,unprocessed:0,failed:0,misconfigured:0,held:0,duplicate:0};
+    for(const store of stores){
+      const result=await generateRecurringOrders(now,{...opts,storeId:store.id,timeBudgetMs:Math.floor((opts.timeBudgetMs??GENERATION_TIME_BUDGET_MS)/stores.length)});
+      for(const k of ["total","due","created","existing","skipped","released","unprocessed","failed","misconfigured","held","duplicate"] as const)totals[k]=(totals[k]??0)+(result[k]??0);
+    }
+    return totals;
+  }
+  const run=await prisma.generationRun.create({data:{storeId:opts.storeId,serviceDate:deliveryDate.dayStart}});
   const timeBudgetMs = opts.timeBudgetMs ?? GENERATION_TIME_BUDGET_MS;
   // Budget covers the whole run (deferred-dispatch release + generation loop).
   const startedAt = Date.now();
@@ -245,7 +253,7 @@ export async function generateRecurringOrders(
 
   // Release future-dated manual Spoke handoffs whose delivery day has arrived,
   // and flag yesterday's stops that Anchor never progressed.
-  const releasedDispatches = opts.profileId?0:await releaseDueSpokeDispatches(deliveryDate,opts.storeId);
+  const releasedDispatches = opts.profileId?0:await releaseDueSpokeDispatches(deliveryDate,opts.storeId,startedAt+Math.floor(timeBudgetMs/3));
   if (releasedDispatches > 0) {
     console.log(`[CRON] Released ${releasedDispatches} scheduled Spoke dispatch(es)`);
   }
@@ -662,7 +670,9 @@ export async function generateRecurringOrders(
   }
 
   console.log(`[CRON] Generated ${created} recurring orders for ${deliveryDate.dateKey}`);
-  return {
+  const remaining=opts.profileId?0:await prisma.externalDispatch.count({where:{storeId:opts.storeId,scheduledDate:deliveryDate.dayStart,status:"SCHEDULED",sendToken:null,needsReview:false,holdState:null}});
+  unprocessed+=remaining;
+  const result={
     dateKey: deliveryDate.dateKey,
     released: releasedDispatches,
     total: recurringOrders.length,
@@ -672,19 +682,22 @@ export async function generateRecurringOrders(
     skipped,
     unprocessed,
   };
+  await prisma.generationRun.update({where:{id:run.id},data:{status:failed||unprocessed||result.misconfigured?"PARTIAL":"DONE",result}});
+  return result;
 }
 
 // Dispatch SCHEDULED (deferred, future-dated) Spoke handoffs whose delivery day
 // has arrived. All dispatch inputs were captured on the ExternalDispatch row at
 // scheduling time; the original idempotency key makes the release replay-safe.
 export async function releaseDueSpokeDispatches(
-  deliveryDate: Pick<DeliveryDateInfo, "nextDayStart">,storeId?:string
+  deliveryDate: Pick<DeliveryDateInfo, "nextDayStart">,storeId?:string,deadline=Date.now()+40000
 ) {
+  const first=new Date(+deliveryDate.nextDayStart-86400000);
   const dueDispatches = await prisma.externalDispatch.findMany({
     where: {storeId,store:{isActive:true},
       provider: "SPOKE",
-      status: "SCHEDULED",
-      scheduledDate: { lt: deliveryDate.nextDayStart },
+      status: "SCHEDULED",needsReview:false,holdState:null,sendToken:null,
+      scheduledDate: { gte:first,lt: deliveryDate.nextDayStart },
     },
     include: {
       store: { select: { id: true, slug: true, name: true } },
@@ -695,6 +708,7 @@ export async function releaseDueSpokeDispatches(
 
   let released = 0;
   for (const dispatch of dueDispatches) {
+    if(Date.now()+9000>deadline)break;
     // Take the order in one statement just before sending. It must still be
     // waiting (not cancelled or sent since the list above was read) and not
     // marked by another run that is sending it now (the 6 AM run and a
@@ -710,7 +724,7 @@ export async function releaseDueSpokeDispatches(
         OR: [
           { workflowStep: null },
           { workflowStep: { not: IN_FLIGHT_STEP } },
-          { updatedAt: { lte: new Date(Date.now() - IN_FLIGHT_WINDOW_MS) } },
+
         ],
       },
       data: { workflowStep: IN_FLIGHT_STEP },
@@ -832,8 +846,8 @@ export async function purgeOldInvoicedOrders() {
           const page={select:{id:true},orderBy:{id:"asc" as const},take:PURGE_BATCH_SIZE};
           const id={gt:stats.cursor};
           const settled={isInvoiced:true,completedAt:{lt:cutoff},status:{in:["DELIVERED","FAILED"]},invoiceLineItems:{some:{},every:{invoice:{status:"FINALIZED"},serviceDate:{not:null},recipient:{not:null}}}};
-          const closed={status:{in:["DELIVERED","CANCELLED"]},resolvedAt:{lt:cutoff}};
-          const old={orderId:null,createdAt:{lt:cutoff},isRead:true};
+          const closed={needsReview:false,holdState:null,sendToken:null,status:{in:["DELIVERED","CANCELLED"]},resolvedAt:{lt:cutoff}};
+          const old={orderId:null,createdAt:{lt:cutoff},isRead:true,OR:[{incidentKey:null},{resolvedAt:{not:null}}]};
           const batch=resource==="orders"?await tx.order.findMany({...page,where:{...settled,id}}):
             resource==="dispatches"?await tx.externalDispatch.findMany({...page,where:{...closed,id}}):
             await tx.notification.findMany({...page,where:{...old,id}});

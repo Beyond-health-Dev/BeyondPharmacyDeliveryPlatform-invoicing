@@ -140,7 +140,7 @@ export default function OrdersList({
                         </td>
                         <td className="px-6 py-4">
                           {order.isExternal ? (
-                            <ExternalDispatchActions
+                            <ExternalDispatchActions needsReview={order.needsReview}
                               dispatchId={order.externalDispatchId}
                               currentStatus={order.status}
                               canCancel={order.canCancelExternal}

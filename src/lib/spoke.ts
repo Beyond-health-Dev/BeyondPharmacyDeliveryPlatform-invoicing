@@ -698,3 +698,19 @@ export function canAdvanceDispatchStatus(from: string, to: string) {
   const toRank = DISPATCH_STATUS_RANK[to] ?? 0;
   return toRank >= fromRank;
 }
+
+// Never use the recipient alone as proof. The same patient may have several stops.
+type StopEvidence={id?:string;trackingLink?:string;orderInfo?:{sellerOrderId?:string}};
+export async function readStopEvidence(stopId:string|null,merchantKey:string,recipient:string|null){
+ const config={...getSpokeConfig(),timeoutMs:3500,maxAttempts:1};
+ const options={workflowStep:"RECONCILE_STOP"};
+ if(stopId&&/^(unassignedStops|plans\/[\w-]+\/stops)\/[\w-]+$/.test(stopId)){
+   const {responsePayload:stop}=await spokeRequest<StopEvidence>(config,"/"+stopId,options);
+   return stop?.id===stopId&&stop.orderInfo?.sellerOrderId===merchantKey?stop:null;
+ }
+ const query=new URLSearchParams({"filter.externalId":recipient??merchantKey});
+ const {responsePayload:page}=await spokeRequest<{unassignedStops?:StopEvidence[];stops?:StopEvidence[];nextPageToken?:string}>(config,"/unassignedStops?"+query,options);
+ if(page.nextPageToken)return null;
+ const matches=(page.unassignedStops??page.stops??[]).filter(s=>s.orderInfo?.sellerOrderId===merchantKey&&s.id?.startsWith("unassignedStops/"));
+ return matches.length===1?matches[0]:null;
+}

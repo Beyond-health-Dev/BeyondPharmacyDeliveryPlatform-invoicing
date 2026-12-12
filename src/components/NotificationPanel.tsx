@@ -5,6 +5,7 @@ import { Bell, X } from "lucide-react";
 import { notificationMarker, notificationTitle } from "@/lib/statusTheme";
 
 interface Notification {
+  incidentKey?:string;ownerId?:string;
   id: string;
   type: string;
   message: string;
@@ -55,6 +56,9 @@ export default function NotificationPanel({ storeSlug }: { storeSlug: string }) 
     };
   }, [fetchNotifications]);
 
+  async function act(id:string,action:string){
+    try{const res=await fetch(endpoint+"/"+id,{method:"PATCH",body:JSON.stringify({action})});if(!res.ok)throw Error();await fetchNotifications()}catch{setDismissError(true)}
+  }
   async function markAsRead(id: string, trigger: HTMLButtonElement) {
     if (pendingIds.has(id)) return;
     setPendingIds((previous) => new Set(previous).add(id));
@@ -114,6 +118,7 @@ export default function NotificationPanel({ storeSlug }: { storeSlug: string }) 
                 <div>
                   <h3>{title}{!notification.isRead && <span className="sr-only"> (new)</span>}</h3>
                   <p>{notification.message}</p>
+                  {notification.incidentKey&&<div className="flex gap-3 text-xs font-semibold"><button onClick={()=>act(notification.id,"claim")}>{notification.ownerId?"Take over":"Claim"}</button><button onClick={()=>act(notification.id,"resolve")}>Resolve</button></div>}
                   <time dateTime={notification.createdAt}>{timeFormat.format(new Date(notification.createdAt))}</time>
                 </div>
                 {!notification.isRead && (

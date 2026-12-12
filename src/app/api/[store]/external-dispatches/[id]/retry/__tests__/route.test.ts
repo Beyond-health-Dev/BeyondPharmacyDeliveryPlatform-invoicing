@@ -32,6 +32,7 @@ async function retry(id: string) {
 }
 
 beforeEach(() => {
+  vi.useFakeTimers({toFake:["Date"]});vi.setSystemTime(new Date("2026-11-23T18:00:00Z"));
   vi.stubEnv("SPOKE_API_KEY", "test-key");
   table.resetTable();
   mocks.resolveStore.mockResolvedValue({ ...table.STORE, isActive: true });
@@ -41,6 +42,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  vi.useRealTimers();
   vi.unstubAllEnvs();
   vi.clearAllMocks();
 });

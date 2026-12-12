@@ -33,7 +33,7 @@ const FILTER_PILLS = [
 ];
 
 export type SerializedOrder = {
-  revision?:number;isInvoiced?:boolean;deliveryNote?:string|null;held?:boolean;
+  needsReview?:boolean;revision?:number;isInvoiced?:boolean;deliveryNote?:string|null;held?:boolean;
   id: string;
   patientName: string;
   deliveryAddress: string;

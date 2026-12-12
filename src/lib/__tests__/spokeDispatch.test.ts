@@ -535,8 +535,6 @@ describe("a failed Spoke call after the order moved on", () => {
 });
 
 describe("two runs sending one waiting order", () => {
-  // Both claim it and call Spoke under the same idempotency key (Spoke makes
-  // one stop). The loser's call fails; the winner's succeeds.
   function deferred<T>() {
     let resolve!: (value: T) => void;
     let reject!: (reason: unknown) => void;
@@ -557,61 +555,25 @@ describe("two runs sending one waiting order", () => {
     });
     const winner = dispatchOrderToSpoke(sendInput());
     const loser = dispatchOrderToSpoke(sendInput());
-    await vi.waitFor(() => expect(calls).toHaveLength(2));
-    const timeout = new SpokeDispatchError("Spoke CREATE_UNASSIGNED_STOP request timed out.", 502, null, "CREATE_UNASSIGNED_STOP", null);
-    return {
-      winner,
-      loser,
-      succeed: () => calls[0].resolve(stopCreated()),
-      fail: () => calls[1].reject(timeout),
-    };
+    await vi.waitFor(() => expect(calls).toHaveLength(1));
+    return {winner,loser,calls};
   }
-
-  it("ends SUBMITTED when the loser records its failure first", async () => {
-    const run = await startBoth();
-
-    run.fail();
-    await expect(run.loser).rejects.toBeInstanceOf(SpokeDispatchError);
-    expect(byKey().status).toBe("DISPATCH_FAILED");
-    run.succeed();
-    const result = await run.winner;
-
-    expect(result).toMatchObject({ alreadyDispatched: false, dispatch: { status: "SUBMITTED" } });
-    expect(byKey()).toMatchObject({ status: "SUBMITTED", spokeStopId: NEW_STOP, errorMessage: null });
+  it("only one worker owns the outbound request",async()=>{
+    const {winner,loser,calls}=await startBoth();
+    expect((await loser).alreadyDispatched).toBe(true);
+    calls[0].resolve(stopCreated());await winner;
+    expect(calls).toHaveLength(1);expect(byKey().status).toBe("SUBMITTED");
   });
-
-  it("ends SUBMITTED when the loser records its failure after the winner's writes", async () => {
-    const run = await startBoth();
-
-    run.succeed();
-    expect(await run.winner).toMatchObject({ alreadyDispatched: false });
-    run.fail();
-    const late = await run.loser;
-
-    expect(late).toMatchObject({ alreadyDispatched: true, dispatch: { status: "SUBMITTED" } });
-    expect(byKey()).toMatchObject({ status: "SUBMITTED", spokeStopId: NEW_STOP, errorMessage: null });
-    expect(table.notifications).toEqual([]);
+  it("holds an ambiguous send for review even after a retry",async()=>{
+    const {winner,loser,calls}=await startBoth();await loser;
+    calls[0].reject(new SpokeDispatchError("timeout",502,null,"CREATE_UNASSIGNED_STOP",null));
+    await expect(winner).rejects.toThrow();await dispatchOrderToSpoke(sendInput());
+    expect(byKey().needsReview).toBe(true);expect(calls).toHaveLength(1);
   });
-
-  it("ends SUBMITTED when the loser's failure lands between the winner's two writes", async () => {
-    const run = await startBoth();
-    let between: string | null = null;
-    table.externalDispatch.updateMany.mockImplementation(async (args) => {
-      const result = await table.impl.updateMany(args);
-      if (args.data.status === "STOP_CREATED") {
-        run.fail();
-        await expect(run.loser).rejects.toBeInstanceOf(SpokeDispatchError);
-        between = byKey().status;
-      }
-      return result;
-    });
-
-    run.succeed();
-    const result = await run.winner;
-
-    expect(between).toBe("DISPATCH_FAILED");
-    expect(result).toMatchObject({ alreadyDispatched: false, dispatch: { status: "SUBMITTED" } });
-    expect(byKey()).toMatchObject({ status: "SUBMITTED", spokeStopId: NEW_STOP, errorMessage: null });
+  it("blocks a worker with an expired lease until reconciled",async()=>{
+    table.addRow({idempotencyKey:KEY,status:"PENDING",sendToken:"expired",leaseUntil:new Date(0)});
+    await dispatchOrderToSpoke(sendInput());
+    expect(spoke.createStop).not.toHaveBeenCalled();
   });
 });
 

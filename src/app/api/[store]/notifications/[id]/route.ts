@@ -4,7 +4,7 @@ import { prisma } from "@/lib/db";
 import { resolveStore } from "@/lib/store";
 
 export async function PATCH(
-  _req: NextRequest,
+  req: NextRequest,
   { params }: { params: Promise<{ store: string; id: string }> }
 ) {
   const { store: storeSlug, id } = await params;
@@ -23,9 +23,11 @@ export async function PATCH(
     return NextResponse.json({ error: "Notification not found" }, { status: 404 });
   }
 
+  const body=await req.json().catch(()=>null);
+  const edits=existing.incidentKey && body?.action==="claim"?{ownerId:access.session.user.id}:existing.incidentKey && body?.action==="resolve"?{ownerId:access.session.user.id,resolvedAt:new Date()}:{};
   const notification = await prisma.notification.update({
     where: { id, storeId: store.id },
-    data: { isRead: true },
+    data: { isRead:true,...edits },
   });
 
   return NextResponse.json(notification);

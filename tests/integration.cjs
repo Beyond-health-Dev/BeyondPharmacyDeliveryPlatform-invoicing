@@ -110,6 +110,52 @@ async function main(){
  const reminder=await db.reminder.create({data:{storeId:'S',createdById:admin.id,note:'Fixture',remindOn:dayStart,repeatIntervalWeeks:2}})
  await Promise.all([1,2].map(()=>req('reminders/[id]','PATCH',{completed:true},reminder.id)))
  assert.equal(await db.reminder.count({where:{sourceReminderId:reminder.id}}),1,'M09')
+  const webhook=require('../src/app/api/spoke/webhook/route.ts')
+ const signed=async(type,data,createdAt)=>{
+  const body=JSON.stringify({type,data,createdAt})
+  const signature=require('node:crypto').createHmac('sha256','fixture').update(body).digest('hex')
+  return webhook.POST(new NextRequest('http://localhost/api/spoke/webhook',{method:'POST',body,headers:{'spoke-signature':'sha256='+signature}}))
+ }
+ const anchorKey=crypto.randomUUID()
+ const stopId='unassignedStops/'+anchorKey
+ response=()=>Response.json({id:stopId,trackingLink:'https://track.example.invalid/start'})
+ await fresh({assignedDriverId:'anchor',idempotencyKey:anchorKey})
+ const courier=()=>db.externalDispatch.findUniqueOrThrow({where:{idempotencyKey:anchorKey}})
+ assert.equal((await courier()).trackingLink,'https://track.example.invalid/start','H10')
+ const routed='plans/route/stops/'+anchorKey
+ const ev={id:routed,orderInfo:{sellerOrderId:anchorKey}}
+ await signed('stop.allocated',ev)
+ assert.equal((await courier()).spokeStopId,routed)
+ const delivered={...ev,deliveryInfo:{succeeded:true}}
+ await signed('stop.attempted_delivery',delivered,'2026-11-04T12:00:00Z')
+ await signed('stop.attempted_delivery',delivered,'2026-11-04T12:00:00Z')
+ await signed('stop.tracking_link_added',{id:stopId,trackingLink:'https://track.example.invalid/late'})
+ const final=await courier()
+ assert.equal(final.trackingLink,'https://track.example.invalid/late')
+ assert.equal(final.status,'DELIVERED')
+ assert.equal(final.spokeStopId,routed)
+ assert.equal(final.deliveredAt.toISOString(),'2026-11-04T12:00:00.000Z','H13')
+ const oldInbox=await db.spokeInbox.count({where:{state:'PENDING'}})
+ await signed('stop.allocated',{id:'missing-'+rid})
+ assert.equal(await db.spokeInbox.count({where:{state:'PENDING'}}),oldInbox+1,'H09')
+ const {dispatchProblem}=require('../src/lib/reconcile.ts')
+ const noon=new Date('2026-12-12T20:00:00Z')
+ const aging={...final,status:'SUBMITTED',scheduledDate:new Date('2026-12-12'),submittedAt:new Date(+noon-3600000)}
+ assert.match(dispatchProblem(aging,noon),/60 minutes/,'H12')
+ assert.match(dispatchProblem(aging,new Date('2026-12-13T04:00:00Z')),/close/)
+ const notice=await db.notification.create({data:{storeId:'S',type:'SPOKE_DISPATCH_STALLED',incidentKey:rid,message:'Unresolved fixture'}})
+ await db.notification.createMany({data:Array.from({length:55},()=>({storeId:'S',type:'ORDER_PICKED_UP',message:'Test'}))})
+ assert.ok((await req('notifications','GET')).data.some(n=>n.id===notice.id),'H31')
+ const retryKey=crypto.randomUUID()
+ const copy={...final,id:undefined,occurrenceId:undefined,deliveryAddress:crypto.randomUUID(),idempotencyKey:retryKey,spokeStopId:null,unassignedId:null,aliases:[],status:'DISPATCH_FAILED',resolvedAt:null}
+ await db.externalDispatch.create({data:copy})
+ const before=calls.length
+ response=async()=>{await new Promise(resolve=>setTimeout(resolve,50));return Response.json({id:'unassignedStops/'+retryKey})}
+ const retryId=(await db.externalDispatch.findUniqueOrThrow({where:{idempotencyKey:retryKey}})).id
+ await Promise.all([1,2].map(()=>req('external-dispatches/[id]/retry','POST',{},retryId)))
+ assert.equal(calls.length,before+1,'H08')
+  await require('../src/lib/reconcile.ts').sweep()
+ assert.equal((await courier()).status,'DELIVERED')
  // CHECKS
  console.log('PostgreSQL route checks passed')
 }

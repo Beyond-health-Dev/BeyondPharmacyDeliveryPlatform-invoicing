@@ -17,8 +17,9 @@ export async function GET(
   if (access.error) return access.error;
 
 
+  const incidents=await prisma.notification.findMany({where:{storeId:store.id,incidentKey:{not:null},resolvedAt:null},orderBy:[{createdAt:"desc"},{id:"desc"}]});
   const notifications = await prisma.notification.findMany({
-    where: { storeId: store.id },
+    where: { storeId: store.id,incidentKey:null },
     include: {
       // Only the order fields the notifications UI renders — avoids shipping the
       // entire Order row for every one of the 50 notifications.
@@ -36,5 +37,5 @@ export async function GET(
     take: 50,
   });
 
-  return NextResponse.json(notifications);
+  return NextResponse.json([...incidents,...notifications],{headers:{"Cache-Control":"private, no-store"}});
 }

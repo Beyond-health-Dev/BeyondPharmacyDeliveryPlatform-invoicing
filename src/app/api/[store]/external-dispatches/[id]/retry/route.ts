@@ -1,5 +1,7 @@
 import {isVacationHoldActive,hasRecurringSkipForDate} from "@/lib/recurringHolds";
-import { requireStoreAdmin } from "@/lib/storeAccess";
+import {checkStop} from "@/lib/reconcile";
+import {vancouverTodayKey} from "@/lib/vancouverDate";
+import {requireStoreAdmin} from "@/lib/storeAccess";
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/db";
 import { mayStillBeWithAnchorAfterCancel, stillWithAnchorAfterCancel } from "@/lib/externalDispatchStatus";
@@ -55,6 +57,11 @@ export async function POST(
     return NextResponse.json({ error: "This Anchor order wasn't found. Refresh the page." }, { status: 404 });
   }
 
+  if(dispatch.needsReview||dispatch.sendToken||dispatch.status==="PENDING"||dispatch.status==="STOP_CREATED"){
+    const verified=await checkStop(dispatch).catch(()=>false);
+    return verified?NextResponse.json({message:"Existing stop reconciled"}):NextResponse.json({error:"Could not verify a unique stop. Contact Anchor before replacing it."},{status:409});
+  }
+  if(dispatch.scheduledDate.toISOString().slice(0,10)!==vancouverTodayKey())return NextResponse.json({error:"Delivery date changed. Review before a new booking."},{status:409});
   if(dispatch.holdState)return NextResponse.json({error:"Dispatch held. Reconcile with Anchor."},{status:409});
   if(dispatch.profileId){
    const profile=await prisma.recurringOrder.findFirst({where:{id:dispatch.profileId,storeId:store.id,isActive:true},include:{skips:true,deliveryZone:true}});

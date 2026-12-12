@@ -100,7 +100,7 @@ export default async function OrdersPage({
       scheduledDate: dispatch.scheduledDate.toISOString(),
       deliveryZoneName: dispatch.deliveryZoneName,
       priceAtCreation: dispatch.priceAtCreation,
-      status: dispatch.status,
+      status: dispatch.status,needsReview:dispatch.needsReview||!!dispatch.sendToken||!!dispatch.holdState,
       assignedDriverId: null,
       assignedDriverName: dispatch.selectedProviderUser?.name ?? "Anchor / Spoke",
       cancelledAt: null,

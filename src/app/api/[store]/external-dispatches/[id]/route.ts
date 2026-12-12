@@ -22,6 +22,7 @@ function asPrismaJson(value: unknown) {
 // Already cancelled here. If Anchor may still have it, say what to do (the
 // screen keeps that up until staff dismiss it).
 function alreadyCancelled(dispatch: ExternalDispatch) {
+  if (dispatch.needsReview)return NextResponse.json({message:"Withdrawal unconfirmed. Contact Anchor before replacing this order.",needsCheck:true,dispatch});
   if (!mayStillBeWithAnchorAfterCancel(dispatch)) {
     return NextResponse.json({ message: ALREADY_CANCELLED, dispatch });
   }
@@ -35,7 +36,7 @@ async function recordCancelAfterSpoke(dispatch: ExternalDispatch, message: strin
   const cancelled = await prisma.externalDispatch.updateMany({
     where: { id: dispatch.id, status: { in: CANCELLABLE_EXTERNAL_STATUSES } },
     data: {
-      status: "CANCELLED",
+      status: "CANCELLED",resolvedAt:new Date(),needsReview:false,
       workflowStep: "CANCEL_UNASSIGNED_STOP",
       ...(responsePayload !== undefined ? { responsePayload: asPrismaJson(responsePayload) } : {}),
       errorMessage: null,
@@ -103,6 +104,7 @@ export async function DELETE(
     }
 
     if (!dispatch.spokeStopId) {
+      const uncertain=dispatch.needsReview||dispatch.status==="DISPATCH_FAILED"||dispatch.workflowStep===IN_FLIGHT_STEP;
       // One guarded statement: if the sender records a stop first, this
       // matches nothing and the next pass removes that stop at Spoke instead.
       // If this wins, the sender sees the cancel and removes its own stop.
@@ -117,8 +119,8 @@ export async function DELETE(
           workflowStep: dispatch.workflowStep,
         },
         data: {
-          status: "CANCELLED",
-          workflowStep: "CANCEL_UNASSIGNED_STOP",
+          status: "CANCELLED",needsReview:uncertain,resolvedAt:uncertain?null:new Date(),
+          workflowStep:uncertain?"CANCEL_CLEANUP_FAILED":"CANCEL_UNASSIGNED_STOP",
           errorMessage: null,
         },
       });
@@ -171,10 +173,8 @@ export async function DELETE(
       // stop IS the desired outcome, so record the cancellation instead of
       // leaving a handoff that can never be cancelled.
       if (spokeError.upstreamStatus === 404) {
-        return await recordCancelAfterSpoke(
-          dispatch,
-          "Cancelled. It was already gone from Anchor's list."
-        );
+        await prisma.externalDispatch.updateMany({where:{id:dispatch.id,status:dispatch.status},data:{needsReview:true,workflowStep:"WITHDRAWAL_UNCONFIRMED"}});
+        return NextResponse.json({error:"Withdrawal unconfirmed. Check whether Anchor moved this stop to a route.",needsCheck:true},{status:409});
       }
 
       // Not cancelled: note why on the row, without touching its status.

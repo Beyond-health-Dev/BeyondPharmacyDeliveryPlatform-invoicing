@@ -14,6 +14,7 @@ import {
   buildSpokeStopPayload,
   createSpokeUnassignedStop,
   deleteSpokeUnassignedStop,
+  getSpokeTrackingUrl,
   getSpokeConfig,
   getSpokeProviderUserIds,
   SpokeDispatchError,
@@ -185,7 +186,7 @@ async function alertCancelIncomplete(dispatch: ExternalDispatch) {
 // 403, 404, 422, 429) means it didn't.
 function stopMayExistAfterFailure(err: SpokeDispatchError) {
   const status = err.upstreamStatus;
-  return status === null || status >= 500 || status === 409;
+  return status === null || status >= 500 || status === 409 || status===408;
 }
 
 // The row as it now stands, or as it was last read if it can't be read.
@@ -316,6 +317,8 @@ export async function dispatchOrderToSpoke(
   // True while the create-stop call is out, so the catch knows a stop may
   // exist at Spoke.
   let creatingStop = false;
+  const token=crypto.randomUUID();
+  let owns=false;
 
   try {
     let dispatch = await prisma.externalDispatch.findUnique({
@@ -331,7 +334,7 @@ export async function dispatchOrderToSpoke(
       dispatchId = dispatch.id;
     }
 
-    const spokeConfig = getSpokeConfig();
+    const spokeConfig = {...getSpokeConfig(),maxAttempts:1,timeoutMs:Math.min(getSpokeConfig().timeoutMs,8000)};
     const stopPayload = buildSpokeStopPayload(
       spokeOrderInput(input),
       spokeConfig.circuitClientId
@@ -361,13 +364,14 @@ export async function dispatchOrderToSpoke(
     // row stays SCHEDULED), so a send cut short is picked up again by the next
     // release run.
     const claimed = await prisma.externalDispatch.updateMany({
-      where: { id, status: { in: SENDABLE_EXTERNAL_STATUSES } },
+      where: { id, status: { in: SENDABLE_EXTERNAL_STATUSES },sendToken:null,needsReview:false,holdState:null,revision:dispatch.revision },
       data: {
-        ...dispatchSnapshotData(input, stopPayload),
+        sendToken:token,leaseUntil:new Date(Date.now()+90_000),...dispatchSnapshotData(input, stopPayload),
         workflowStep: IN_FLIGHT_STEP,
         errorMessage: null,
       },
     });
+    owns=claimed.count>0;
     dispatch = await prisma.externalDispatch.findUniqueOrThrow({
       where: { id },
     });
@@ -386,9 +390,9 @@ export async function dispatchOrderToSpoke(
       spokeStopId = stopResult.stopId;
 
       const recorded = await prisma.externalDispatch.updateMany({
-        where: { id, status: { in: SENDABLE_EXTERNAL_STATUSES } },
+        where: { id, sendToken:token,status: { in: SENDABLE_EXTERNAL_STATUSES } },
         data: {
-          status: "STOP_CREATED",
+          status: "STOP_CREATED",unassignedId:spokeStopId,trackingLink:getSpokeTrackingUrl((stopResult.responsePayload as {trackingLink?:string}|null)?.trackingLink)??undefined,
           workflowStep: "CREATE_UNASSIGNED_STOP",
           spokePlanId: null,
           spokeStopId,
@@ -428,9 +432,9 @@ export async function dispatchOrderToSpoke(
       // id only if none is recorded yet, so a webhook's stop id is never
       // replaced and the newer status is kept.
       const advanced = await tx.externalDispatch.updateMany({
-        where: { id, status: { in: SENDABLE_EXTERNAL_STATUSES } },
+        where: { id, sendToken:token,status: { in: SENDABLE_EXTERNAL_STATUSES } },
         data: {
-          status: "SUBMITTED",
+          status: "SUBMITTED", submittedAt:new Date(),sendToken:null,leaseUntil:null,
           workflowStep: "CREATE_UNASSIGNED_STOP",
           externalReference: spokeStopId,
           spokePlanId: null,
@@ -479,9 +483,9 @@ export async function dispatchOrderToSpoke(
         // retry is re-marked with the new message). A cancel or webhook that
         // moved the row on in the meantime is kept.
         const failed = await prisma.externalDispatch.updateMany({
-          where: { id: dispatchId, status: { in: SENDABLE_EXTERNAL_STATUSES } },
+          where: { id: dispatchId,sendToken:owns?token:null,status: { in: SENDABLE_EXTERNAL_STATUSES } },
           data: {
-            status: "DISPATCH_FAILED",
+            status: "DISPATCH_FAILED",sendToken:null,leaseUntil:null,needsReview:creatingStop&&stopMayExistAfterFailure(spokeError),
             workflowStep: spokeError.workflowStep,
             responsePayload: asPrismaJson(spokeError.responsePayload),
             errorMessage: spokeError.message,
@@ -502,7 +506,7 @@ export async function dispatchOrderToSpoke(
       if (latest && !isSendableExternalStatus(latest.status)) {
         console.warn(
           `[SPOKE] Send of order ${latest.id} failed after it became ${latest.status}; keeping ${latest.status}:`,
-          spokeError.message
+          spokeError.name
         );
         if (
           latest.status === "CANCELLED" &&
@@ -568,7 +572,7 @@ export async function scheduleDeferredSpokeDispatch(
 
     // Build the same payload the release step will send, for the audit trail
     // (also surfaces a missing SPOKE_API_KEY now rather than at 6 AM).
-    const spokeConfig = getSpokeConfig();
+    const spokeConfig = {...getSpokeConfig(),maxAttempts:1,timeoutMs:Math.min(getSpokeConfig().timeoutMs,8000)};
     const stopPayload = buildSpokeStopPayload(
       spokeOrderInput(input),
       spokeConfig.circuitClientId

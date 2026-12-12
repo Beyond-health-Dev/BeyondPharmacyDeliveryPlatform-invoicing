@@ -312,6 +312,16 @@ model ExternalPlan {
 }
 
 model ExternalDispatch {
+  sendToken String?
+  leaseUntil DateTime?
+  needsReview Boolean @default(false)
+  submittedAt DateTime?
+  lastEventAt DateTime?
+  unassignedId String? @unique
+  aliases String[] @default([])
+  nextCheckAt DateTime?
+  @@index([nextCheckAt,status])
+  @@index([aliases],type: Gin)
   profileId String?
   holdState String?
   @@index([storeId,profileId,scheduledDate])
@@ -428,4 +438,24 @@ model DeliveryEvent {
  createdAt DateTime @default(now())
  @@unique([orderId,command])
  @@index([storeId,createdAt])
+}
+
+model SpokeInbox {
+ fingerprint String @id
+ receivedAt DateTime @default(now())
+ payload Json
+ state String @default("PENDING")
+ nextAttemptAt DateTime @default(now())
+ processedAt DateTime?
+ attempts Int @default(0)
+ @@index([state,nextAttemptAt])
+}
+model GenerationRun {
+ id String @id @default(cuid())
+ storeId String
+ serviceDate DateTime
+ status String @default("RUNNING")
+ updatedAt DateTime @updatedAt
+ result Json?
+ @@index([storeId,serviceDate,status])
 }
