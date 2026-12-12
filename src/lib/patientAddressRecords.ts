@@ -40,20 +40,20 @@ export function cleanAddressInput(input: AddressInput): CleanAddressInput {
 
 export function addressMatchesSearch(
   address: Pick<Address, "address" | "city" | "postalCode">,
-  search: string
+  search: string,
 ) {
   const query = search.trim().toLowerCase();
   if (!query) return false;
 
   return [address.address, address.city, address.postalCode].some((value) =>
-    value.toLowerCase().includes(query)
+    value.toLowerCase().includes(query),
   );
 }
 
 export async function findMatchingSavedAddress(
   tx: Prisma.TransactionClient,
   patientId: string,
-  input: AddressInput
+  input: AddressInput,
 ) {
   const data = cleanAddressInput(input);
 
@@ -72,10 +72,10 @@ export async function createOrReuseSavedAddress(
   tx: Prisma.TransactionClient,
   patientId: string,
   input: AddressInput,
-  options: { label?: string; isDefault?: boolean } = {}
+  options: { label?: string; isDefault?: boolean } = {},
 ) {
   const data = cleanAddressInput(input);
-  await tx.$queryRawUnsafe('SELECT id FROM "Patient" WHERE id=$1 FOR UPDATE',patientId);
+  await tx.$queryRawUnsafe('SELECT id FROM "Patient" WHERE id=$1 FOR UPDATE', patientId);
   const existing = await findMatchingSavedAddress(tx, patientId, data);
 
   if (existing) {
@@ -115,7 +115,7 @@ export async function createOrReuseSavedAddress(
 
 export async function createPatientWithDefaultAddress(
   tx: Prisma.TransactionClient,
-  input: PatientAddressInput
+  input: PatientAddressInput,
 ): Promise<{ patient: Patient; address: Address }> {
   const address = cleanAddressInput(input);
 

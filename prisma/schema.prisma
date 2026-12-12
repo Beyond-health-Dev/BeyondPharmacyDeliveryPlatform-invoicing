@@ -229,6 +229,8 @@ model Order {
   @@index([storeId, patientId])
   @@index([assignedDriverId, storeId, scheduledDate])
   @@index([isInvoiced, completedAt])
+ @@index([patientName(ops: raw("gin_trgm_ops"))],type: Gin)
+ @@index([storeId,scheduledDate,createdAt,id])
 }
 
 model Invoice {
@@ -253,6 +255,7 @@ model Invoice {
   lineItems InvoiceLineItem[]
 
   @@index([storeId, driverId])
+ @@index([storeId,createdAt,id])
 }
 
 model InvoiceLineItem {
@@ -389,6 +392,8 @@ model ExternalDispatch {
   // Serves the daily fridge lookup and the same-day duplicate guard, both of
   // which filter by store + scheduled day.
   @@index([storeId, scheduledDate])
+ @@index([patientName(ops: raw("gin_trgm_ops"))],type: Gin)
+ @@index([storeId,scheduledDate,createdAt,id])
 }
 
 // Staff-authored reminder that pops up on a chosen day — "pull Ozempic from the
@@ -446,6 +451,11 @@ model DeliveryEvent {
 }
 
 model SpokeInbox {
+ dispatchId String?
+ storeId String?
+ attemptAt DateTime?
+ attemptStatus String?
+ @@index([storeId,dispatchId,attemptAt])
  fingerprint String @id
  receivedAt DateTime @default(now())
  payload Json
@@ -480,4 +490,11 @@ model InvoiceAdjustment {
   reason String
   createdAt DateTime @default(now())
   @@index([invoiceId,createdAt])
+}
+
+model DeliveryFeed {
+ storeId String
+ audience String
+ version BigInt
+ @@id([storeId,audience])
 }

@@ -6,12 +6,7 @@ import {
   CANCEL_CLEANUP_FAILED_STEP,
   CANCELLED_BUT_ACTIVE_STEP,
 } from "@/lib/externalDispatchStatus";
-import {
-  canAdvanceDispatchStatus,
-  getSpokeTrackingUrl,
-  mapSpokeWebhookStatus,
-
-} from "@/lib/spoke";
+import { canAdvanceDispatchStatus, getSpokeTrackingUrl, mapSpokeWebhookStatus } from "@/lib/spoke";
 
 // Events that mean Anchor allocated, routed or delivered the stop (or tried
 // to), as mapSpokeWebhookStatus maps them.
@@ -34,7 +29,7 @@ function objectPayload(value: unknown) {
 
 function readStopId(eventType: string, data: Record<string, unknown>) {
   if (eventType === "test.send_event") return null;
-  const directId = objectPayload(data.stop)?.id??data.id;
+  const directId = objectPayload(data.stop)?.id ?? data.id;
   return typeof directId === "string" && directId.trim() ? directId.trim() : null;
 }
 
@@ -48,21 +43,28 @@ function readSellerOrderId(data: Record<string, unknown>) {
   const stop = objectPayload(data.stop);
   const stopOrderInfo = objectPayload(stop?.orderInfo);
   const stopSellerOrderId = stopOrderInfo?.sellerOrderId;
-  return typeof stopSellerOrderId === "string" && stopSellerOrderId.trim()
-    ? stopSellerOrderId.trim()
-    : null;
+  return typeof stopSellerOrderId === "string" && stopSellerOrderId.trim() ? stopSellerOrderId.trim() : null;
 }
 
-export async function processInbox(fingerprint:string,event:unknown){
- return prisma.$transaction(async tx=>{
-  const response=await apply(tx,event);
-  const result=await response.clone().json();
-  const retry=result.raced || (result.matched===0&&!result.ignored);
-  await tx.spokeInbox.update({where:{fingerprint},data:{state:retry?"PENDING":"DONE",nextAttemptAt:new Date(Date.now()+120000),attempts:{increment:1},processedAt:retry?null:new Date(),...(retry?{}:{payload:Prisma.JsonNull})}});
-  return response;
- });
+export async function processInbox(fingerprint: string, event: unknown) {
+  return prisma.$transaction(async (tx) => {
+    const response = await apply(tx, event, fingerprint);
+    const result = await response.clone().json();
+    const retry = result.raced || (result.matched === 0 && !result.ignored);
+    await tx.spokeInbox.update({
+      where: { fingerprint },
+      data: {
+        state: retry ? "PENDING" : "DONE",
+        nextAttemptAt: new Date(Date.now() + 120000),
+        attempts: { increment: 1 },
+        processedAt: retry ? null : new Date(),
+        ...(retry ? {} : { payload: Prisma.JsonNull }),
+      },
+    });
+    return response;
+  });
 }
-async function apply(prisma:Prisma.TransactionClient,event:unknown){
+async function apply(prisma: Prisma.TransactionClient, event: unknown, fingerprint: string) {
   const eventPayload = objectPayload(event);
   const eventType = typeof eventPayload?.type === "string" ? eventPayload.type : "";
   const data = objectPayload(eventPayload?.data) ?? {};
@@ -73,30 +75,108 @@ async function apply(prisma:Prisma.TransactionClient,event:unknown){
 
   const stopId = readStopId(eventType, data);
   const sellerOrderId = readSellerOrderId(data);
-  const tracking=getSpokeTrackingUrl(data.trackingLink??objectPayload(data.stop)?.trackingLink);
-  const isTrackingOnly=eventType.endsWith(".tracking_link_added");
-  if(!isTrackingOnly&&!["stop.next_in_route","stop.allocated","stop.departed","stop.out_for_delivery","stop.attempted_delivery"].includes(eventType))
-     return NextResponse.json({ok:true,ignored:true});
-  if((!stopId&&!sellerOrderId)||(eventType==="stop.attempted_delivery"&&typeof objectPayload(data.deliveryInfo)?.succeeded!=="boolean"))
-     return NextResponse.json({ok:true,matched:0});
-  const mapped=mapSpokeWebhookStatus(eventType==="stop.next_in_route"?"stop.out_for_delivery":eventType,data);
-  const timestamp=objectPayload(data.deliveryInfo)?.attemptedAt??eventPayload?.createdAt??eventPayload?.timestamp;
-  const eventAt=typeof timestamp==="string"&&Number.isFinite(Date.parse(timestamp))?new Date(timestamp):typeof timestamp==="number"&&Number.isFinite(timestamp)&&timestamp>0&&timestamp<8640000000000000?new Date(timestamp<1e12?timestamp*1000:timestamp):null;
-  const when=eventAt??new Date();
-  const attemptTimestamps=eventType==="stop.attempted_delivery"?{deliveredAt:mapped.status==="DELIVERED"?when:null,failedAt:mapped.status==="DELIVERY_FAILED"?when:null}:{}; 
-  const where={provider:"SPOKE",OR:[...(stopId?[{spokeStopId:stopId},{unassignedId:stopId},{aliases:{has:stopId}}]:[]),...(sellerOrderId?[{idempotencyKey:sellerOrderId}]:[])]};
-  const matches=await prisma.externalDispatch.findMany({where,select:{id:true,idempotencyKey:true},take:2});
-  if(matches.length!==1||sellerOrderId&&matches[0].idempotencyKey!==sellerOrderId)return NextResponse.json({ok:true,matched:0});
-  for(let attempt=0;attempt<3;attempt++){
-    const dispatch=await prisma.externalDispatch.findFirst({where:{id:matches[0].id},select:{id:true,revision:true,lastEventAt:true,spokeStopId:true,aliases:true,unassignedId:true,storeId:true,status:true,patientName:true,deliveryAddress:true,deliveryCity:true}});
-    if(!dispatch)return NextResponse.json({ok:true,matched:0});
-    if(dispatch.status==="DELIVERED"||isTrackingOnly||(eventAt&&dispatch.lastEventAt&&eventAt<dispatch.lastEventAt)){
-      if(tracking&&dispatch.status!=="CANCELLED"){
-       const saved=await prisma.externalDispatch.updateMany({where:{id:dispatch.id,revision:dispatch.revision},data:{trackingLink:tracking}});
-       if(!saved.count)continue;
-       return NextResponse.json({ok:true,matched:1});
+  const tracking = getSpokeTrackingUrl(data.trackingLink ?? objectPayload(data.stop)?.trackingLink);
+  const isTrackingOnly = eventType.endsWith(".tracking_link_added");
+  if (
+    !isTrackingOnly &&
+    ![
+      "stop.next_in_route",
+      "stop.allocated",
+      "stop.departed",
+      "stop.out_for_delivery",
+      "stop.attempted_delivery",
+    ].includes(eventType)
+  )
+    return NextResponse.json({ ok: true, ignored: true });
+  if (
+    (!stopId && !sellerOrderId) ||
+    (eventType === "stop.attempted_delivery" &&
+      typeof objectPayload(data.deliveryInfo)?.succeeded !== "boolean")
+  )
+    return NextResponse.json({ ok: true, matched: 0 });
+  const mapped = mapSpokeWebhookStatus(
+    eventType === "stop.next_in_route" ? "stop.out_for_delivery" : eventType,
+    data,
+  );
+  const timestamp =
+    objectPayload(data.deliveryInfo)?.attemptedAt ?? eventPayload?.createdAt ?? eventPayload?.timestamp;
+  const eventAt =
+    typeof timestamp === "string" && Number.isFinite(Date.parse(timestamp))
+      ? new Date(timestamp)
+      : typeof timestamp === "number" &&
+          Number.isFinite(timestamp) &&
+          timestamp > 0 &&
+          timestamp < 8640000000000000
+        ? new Date(timestamp < 1e12 ? timestamp * 1000 : timestamp)
+        : null;
+  const when = eventAt ?? new Date();
+  const attemptTimestamps =
+    eventType === "stop.attempted_delivery"
+      ? {
+          deliveredAt: mapped.status === "DELIVERED" ? when : null,
+          failedAt: mapped.status === "DELIVERY_FAILED" ? when : null,
+        }
+      : {};
+  const where = {
+    provider: "SPOKE",
+    OR: [
+      ...(stopId ? [{ spokeStopId: stopId }, { unassignedId: stopId }, { aliases: { has: stopId } }] : []),
+      ...(sellerOrderId ? [{ idempotencyKey: sellerOrderId }] : []),
+    ],
+  };
+  const matches = await prisma.externalDispatch.findMany({
+    where,
+    select: { id: true, idempotencyKey: true },
+    take: 2,
+  });
+  if (matches.length !== 1 || (sellerOrderId && matches[0].idempotencyKey !== sellerOrderId))
+    return NextResponse.json({ ok: true, matched: 0 });
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const dispatch = await prisma.externalDispatch.findFirst({
+      where: { id: matches[0].id },
+      select: {
+        id: true,
+        revision: true,
+        lastEventAt: true,
+        spokeStopId: true,
+        aliases: true,
+        unassignedId: true,
+        storeId: true,
+        status: true,
+        patientName: true,
+        deliveryAddress: true,
+        deliveryCity: true,
+      },
+    });
+    if (!dispatch) return NextResponse.json({ ok: true, matched: 0 });
+    // Keep the original attempt history when a later success clears failedAt
+    // or an older failure arrives after the successful event. Raw payloads
+    // can then be discarded without losing the delivery timeline.
+    if (eventType === "stop.attempted_delivery") {
+      await prisma.spokeInbox.update({
+        where: { fingerprint },
+        data: {
+          dispatchId: dispatch.id,
+          storeId: dispatch.storeId,
+          attemptAt: when,
+          attemptStatus: mapped.status,
+        },
+      });
+    }
+    if (
+      dispatch.status === "DELIVERED" ||
+      isTrackingOnly ||
+      (eventAt && dispatch.lastEventAt && eventAt < dispatch.lastEventAt)
+    ) {
+      if (tracking && dispatch.status !== "CANCELLED") {
+        const saved = await prisma.externalDispatch.updateMany({
+          where: { id: dispatch.id, revision: dispatch.revision },
+          data: { trackingLink: tracking },
+        });
+        if (!saved.count) continue;
+        return NextResponse.json({ ok: true, matched: 1 });
       }
-      return NextResponse.json({ok:true,ignored:true});
+      return NextResponse.json({ ok: true, ignored: true });
     }
     if (dispatch.status === "CANCELLED") {
       // Anchor is handling an order cancelled here: a send that timed out
@@ -115,7 +195,7 @@ async function apply(prisma:Prisma.TransactionClient,event:unknown){
       };
       const flagged = await prisma.externalDispatch.updateMany({
         where: { id: dispatch.id, status: "CANCELLED", ...CANCEL_ALERT_NOT_RAISED },
-        data: { ...eventData, workflowStep: CANCELLED_BUT_ACTIVE_STEP,needsReview:true,resolvedAt:null },
+        data: { ...eventData, workflowStep: CANCELLED_BUT_ACTIVE_STEP, needsReview: true, resolvedAt: null },
       });
       if (flagged.count === 0) {
         // Already alerted. A stop the sender couldn't remove is now one
@@ -123,7 +203,12 @@ async function apply(prisma:Prisma.TransactionClient,event:unknown){
         // write is guarded on the old marker, so that happens once.
         const moved = await prisma.externalDispatch.updateMany({
           where: { id: dispatch.id, status: "CANCELLED", workflowStep: CANCEL_CLEANUP_FAILED_STEP },
-          data: { ...eventData, workflowStep: CANCELLED_BUT_ACTIVE_STEP,needsReview:true,resolvedAt:null },
+          data: {
+            ...eventData,
+            workflowStep: CANCELLED_BUT_ACTIVE_STEP,
+            needsReview: true,
+            resolvedAt: null,
+          },
         });
         if (moved.count === 0) {
           await prisma.externalDispatch.updateMany({
@@ -141,37 +226,58 @@ async function apply(prisma:Prisma.TransactionClient,event:unknown){
             storeId: dispatch.storeId,
           },
         });
-      } catch (notifyErr) {throw notifyErr}
+      } catch (notifyErr) {
+        throw notifyErr;
+      }
       return NextResponse.json({ ok: true, matched: 1, cancelledHere: true });
     }
 
     const advanceStatus =
-      (mapped.status!==dispatch.status && canAdvanceDispatchStatus(dispatch.status, mapped.status)) ||
-       (dispatch.status==="DELIVERY_FAILED"&&!!eventAt&&!!dispatch.lastEventAt&&eventAt>dispatch.lastEventAt&&["IN_TRANSIT","ALLOCATED","DEPARTED"].includes(mapped.status));
+      (mapped.status !== dispatch.status && canAdvanceDispatchStatus(dispatch.status, mapped.status)) ||
+      (dispatch.status === "DELIVERY_FAILED" &&
+        !!eventAt &&
+        !!dispatch.lastEventAt &&
+        eventAt > dispatch.lastEventAt &&
+        ["IN_TRANSIT", "ALLOCATED", "DEPARTED"].includes(mapped.status));
 
     const updated = await prisma.externalDispatch.updateMany({
-      where: { id: dispatch.id, status: dispatch.status,revision:dispatch.revision },
+      where: { id: dispatch.id, status: dispatch.status, revision: dispatch.revision },
       data: {
         ...(advanceStatus
-          ? { status: mapped.status,failedAt:null,...attemptTimestamps, errorMessage:null,sendToken:null,leaseUntil:null,needsReview:false,lastEventAt:eventAt??undefined,resolvedAt:mapped.status==="DELIVERED"?when:null }
+          ? {
+              status: mapped.status,
+              failedAt: null,
+              ...attemptTimestamps,
+              errorMessage: null,
+              sendToken: null,
+              leaseUntil: null,
+              needsReview: false,
+              lastEventAt: eventAt ?? undefined,
+              resolvedAt: mapped.status === "DELIVERED" ? when : null,
+            }
           : {}),
         lastWebhookEventType: eventType,
         webhookPayload: asPrismaJson(eventPayload),
-        trackingLink:tracking??undefined,
-        aliases:[...new Set([...dispatch.aliases,...(dispatch.spokeStopId?[dispatch.spokeStopId]:[]),...(stopId?[stopId]:[])])],
-        spokeStopId:stopId&&(!dispatch.spokeStopId||advanceStatus&&!stopId.startsWith("unassignedStops/"))?stopId:undefined,
-        externalReference:dispatch.unassignedId??dispatch.spokeStopId??stopId,
+        trackingLink: tracking ?? undefined,
+        aliases: [
+          ...new Set([
+            ...dispatch.aliases,
+            ...(dispatch.spokeStopId ? [dispatch.spokeStopId] : []),
+            ...(stopId ? [stopId] : []),
+          ]),
+        ],
+        spokeStopId:
+          stopId && (!dispatch.spokeStopId || (advanceStatus && !stopId.startsWith("unassignedStops/")))
+            ? stopId
+            : undefined,
+        externalReference: dispatch.unassignedId ?? dispatch.spokeStopId ?? stopId,
       },
     });
 
     if (updated.count > 0) {
       // Alert the store once, the same way an in-house failed delivery does.
       // A replay of the same event finds the row already failed.
-      if (
-        advanceStatus &&
-        mapped.status === "DELIVERY_FAILED" &&
-        dispatch.status !== "DELIVERY_FAILED"
-      ) {
+      if (advanceStatus && mapped.status === "DELIVERY_FAILED" && dispatch.status !== "DELIVERY_FAILED") {
         try {
           await prisma.notification.create({
             data: {
@@ -180,7 +286,9 @@ async function apply(prisma:Prisma.TransactionClient,event:unknown){
               storeId: dispatch.storeId,
             },
           });
-        } catch (notifyErr) {throw notifyErr}
+        } catch (notifyErr) {
+          throw notifyErr;
+        }
       }
 
       return NextResponse.json({

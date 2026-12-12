@@ -1,3 +1,4 @@
+import {deliveryVersion} from "@/lib/deliveryFeed";
 import { prisma } from "@/lib/db";
 import { resolveStore } from "@/lib/store";
 import { notFound } from "next/navigation";
@@ -6,7 +7,7 @@ import { externalDispatchRowView } from "@/lib/externalDispatchStatus";
 import { vancouverHour } from "@/lib/vancouverDate";
 import { getSpokeTrackingUrl } from "@/lib/spoke";
 import type { Prisma } from "@prisma/client";
-import OrdersPoller from "../orders/OrdersPoller";
+import OrdersPoller from "@/components/DeliveryPoller";
 import DashboardView, { type DashboardDelivery } from "./DashboardView";
 
 const orderFields = {
@@ -76,6 +77,7 @@ export default async function DashboardPage({
   const { store: storeSlug } = await params;
   const store = await resolveStore(storeSlug);
   if (!store) notFound();
+ const version=await deliveryVersion(store.id);
 
   // "Today" must be Vancouver's today — server-local midnight (UTC on Vercel)
   // rolls the dashboard to the next day at ~5 PM Pacific.
@@ -116,7 +118,7 @@ export default async function DashboardPage({
 
   return (
     <>
-      <OrdersPoller />
+      <OrdersPoller storeSlug={storeSlug} version={version}/>
       <DashboardView storeSlug={store.slug} dayKey={todayKey} deliveries={todayOrders} heldForAnchorCount={heldForAnchorCount} />
     </>
   );

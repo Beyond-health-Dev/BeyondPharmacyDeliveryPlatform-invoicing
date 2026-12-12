@@ -1,5 +1,5 @@
 import Link from "next/link";
-import OrdersPoller from "./OrdersPoller";
+import OrdersPoller from "@/components/DeliveryPoller";
 import OrdersList from "./OrdersList";
 import { ANCHOR_ORDER_FILTERS } from "@/lib/orderFilters";
 import DeliveryHero from "@/components/DeliveryHero";
@@ -71,7 +71,7 @@ export default function OrdersView({
   groupedOrders,
   sortedDateKeys,
   drivers,
-  poll = true,
+  poll = true,version,
 }: {
   storeSlug: string;
   status: string | undefined;
@@ -83,11 +83,11 @@ export default function OrdersView({
   groupedOrders: Record<string, SerializedOrder[]>;
   sortedDateKeys: string[];
   drivers: { id: string; name: string }[];
-  poll?: boolean;
+  poll?: boolean;version?:string;
 }) {
   return (
     <div>
-      {poll && <OrdersPoller />}
+      {poll && version && <OrdersPoller storeSlug={storeSlug} version={version}/>}
       <DeliveryHero title="Orders" artwork={artwork} storeSlug={storeSlug} className="orders-hero" />
 
       {/* Search Bar */}

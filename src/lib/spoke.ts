@@ -32,7 +32,7 @@ export class SpokeDispatchError extends Error {
     statusCode = 502,
     responsePayload: unknown = null,
     workflowStep = "SPOKE_REQUEST",
-    upstreamStatus: number | null = null
+    upstreamStatus: number | null = null,
   ) {
     super(message);
     this.name = "SpokeDispatchError";
@@ -107,7 +107,7 @@ export function getSpokeProviderUserIds() {
     (process.env.SPOKE_PROVIDER_USER_IDS ?? "")
       .split(",")
       .map((id) => id.trim())
-      .filter(Boolean)
+      .filter(Boolean),
   );
 }
 
@@ -119,9 +119,7 @@ export function shouldRouteToSpoke(input: {
   return (
     input.isExternalProvider === true ||
     input.deliveryCompany === "Spoke_Partner" ||
-    (input.assignedDriverId
-      ? getSpokeProviderUserIds().has(input.assignedDriverId)
-      : false)
+    (input.assignedDriverId ? getSpokeProviderUserIds().has(input.assignedDriverId) : false)
   );
 }
 
@@ -144,12 +142,9 @@ export function buildSpokePlanKey(input: {
   providerUserId: string | null;
   scheduledDateKey: string;
 }) {
-  return [
-    "SPOKE",
-    input.storeId,
-    input.providerUserId ?? "external-provider",
-    input.scheduledDateKey,
-  ].join(":");
+  return ["SPOKE", input.storeId, input.providerUserId ?? "external-provider", input.scheduledDateKey].join(
+    ":",
+  );
 }
 
 export function buildSpokePlanTitle(input: {
@@ -160,10 +155,7 @@ export function buildSpokePlanTitle(input: {
   return `${input.storeName} - ${input.providerName ?? "Spoke"} - ${input.scheduledDateKey}`;
 }
 
-export function buildSpokePlanPayload(input: {
-  title: string;
-  starts: SpokeDateParts;
-}) {
+export function buildSpokePlanPayload(input: { title: string; starts: SpokeDateParts }) {
   return {
     title: input.title,
     starts: input.starts,
@@ -226,7 +218,7 @@ export function getSpokeConfig(): SpokeConfig {
       "Spoke integration is not configured. Please set SPOKE_API_KEY.",
       500,
       null,
-      "SETUP"
+      "SETUP",
     );
   }
 
@@ -237,7 +229,7 @@ export function getSpokeConfig(): SpokeConfig {
     timeoutMs: parsePositiveEnvInt("SPOKE_TIMEOUT_MS", DEFAULT_TIMEOUT_MS),
     optimizationMaxWaitMs: parsePositiveEnvInt(
       "SPOKE_OPTIMIZATION_MAX_WAIT_MS",
-      DEFAULT_OPTIMIZATION_MAX_WAIT_MS
+      DEFAULT_OPTIMIZATION_MAX_WAIT_MS,
     ),
     maxAttempts: parsePositiveEnvInt("SPOKE_MAX_ATTEMPTS", DEFAULT_MAX_ATTEMPTS),
   };
@@ -287,10 +279,7 @@ function parseRetryAfterMs(headerValue: string | null) {
 
 // Exponential backoff with light jitter (attempt is 1-based), never shorter than Retry-After.
 function backoffDelayMs(attempt: number, retryAfterMs: number | null) {
-  const exponential = Math.min(
-    RETRY_MAX_DELAY_MS,
-    RETRY_BASE_DELAY_MS * 2 ** (attempt - 1)
-  );
+  const exponential = Math.min(RETRY_MAX_DELAY_MS, RETRY_BASE_DELAY_MS * 2 ** (attempt - 1));
   const jitter = Math.floor(Math.random() * RETRY_BASE_DELAY_MS);
   return Math.max(retryAfterMs ?? 0, exponential + jitter);
 }
@@ -303,7 +292,7 @@ async function spokeRequest<T>(
     body?: unknown;
     workflowStep: string;
     idempotencyKey?: string;
-  }
+  },
 ): Promise<SpokeRequestResult<T>> {
   const headers: Record<string, string> = {
     Authorization: `Bearer ${config.apiKey}`,
@@ -341,7 +330,7 @@ async function spokeRequest<T>(
         mapUpstreamToOutwardStatus(response.status),
         responsePayload,
         options.workflowStep,
-        response.status
+        response.status,
       );
 
       // Out of budget or a non-retryable status → surface immediately.
@@ -350,9 +339,7 @@ async function spokeRequest<T>(
       }
 
       lastError = requestError;
-      await delay(
-        backoffDelayMs(attempt, parseRetryAfterMs(response.headers.get("retry-after")))
-      );
+      await delay(backoffDelayMs(attempt, parseRetryAfterMs(response.headers.get("retry-after"))));
     } catch (error) {
       if (error instanceof SpokeDispatchError) throw error;
 
@@ -367,7 +354,7 @@ async function spokeRequest<T>(
         502,
         null,
         options.workflowStep,
-        null
+        null,
       );
 
       if (attempt === maxAttempts) throw transientError;
@@ -381,12 +368,7 @@ async function spokeRequest<T>(
   // The loop always returns or throws; this satisfies the type checker for the maxAttempts<1 case.
   throw (
     lastError ??
-    new SpokeDispatchError(
-      `Spoke ${options.workflowStep} request failed.`,
-      502,
-      null,
-      options.workflowStep
-    )
+    new SpokeDispatchError(`Spoke ${options.workflowStep} request failed.`, 502, null, options.workflowStep)
   );
 }
 
@@ -406,7 +388,7 @@ export async function createSpokePlan(
     title: string;
     starts: SpokeDateParts;
     idempotencyKey: string;
-  }
+  },
 ): Promise<SpokePlanResult> {
   const requestPayload = buildSpokePlanPayload({
     title: input.title,
@@ -425,7 +407,7 @@ export async function createSpokePlan(
       "Spoke created a plan but did not return a plan id.",
       502,
       result.responsePayload,
-      "CREATE_PLAN"
+      "CREATE_PLAN",
     );
   }
 
@@ -439,15 +421,19 @@ export async function createSpokeStop(
     stopPayload: Record<string, unknown>;
     live: boolean;
     idempotencyKey: string;
-  }
+  },
 ): Promise<SpokeStopResult> {
   const workflowStep = input.live ? "LIVE_CREATE_STOP" : "CREATE_STOP";
-  const result = await spokeRequest<Record<string, unknown>>(config, `/${input.planId}/stops${input.live ? ":liveCreate" : ""}`, {
-    method: "POST",
-    body: input.stopPayload,
-    workflowStep,
-    idempotencyKey: `${input.idempotencyKey}:stop`,
-  });
+  const result = await spokeRequest<Record<string, unknown>>(
+    config,
+    `/${input.planId}/stops${input.live ? ":liveCreate" : ""}`,
+    {
+      method: "POST",
+      body: input.stopPayload,
+      workflowStep,
+      idempotencyKey: `${input.idempotencyKey}:stop`,
+    },
+  );
   const response = objectPayload(result.responsePayload);
   const stop = objectPayload(input.live ? response?.stop : response);
   const stopId = typeof stop?.id === "string" ? stop.id : null;
@@ -457,7 +443,7 @@ export async function createSpokeStop(
       "Spoke could not create the delivery stop.",
       502,
       result.responsePayload,
-      workflowStep
+      workflowStep,
     );
   }
 
@@ -473,7 +459,7 @@ export async function createSpokeUnassignedStop(
   input: {
     stopPayload: Record<string, unknown>;
     idempotencyKey: string;
-  }
+  },
 ): Promise<SpokeStopResult> {
   const result = await spokeRequest<Record<string, unknown>>(config, "/unassignedStops", {
     method: "POST",
@@ -488,7 +474,7 @@ export async function createSpokeUnassignedStop(
       "Spoke could not create the unassigned delivery stop.",
       502,
       result.responsePayload,
-      "CREATE_UNASSIGNED_STOP"
+      "CREATE_UNASSIGNED_STOP",
     );
   }
 
@@ -504,7 +490,7 @@ export async function deleteSpokeUnassignedStop(
   input: {
     unassignedStopId: string;
     idempotencyKey?: string;
-  }
+  },
 ) {
   const path = input.unassignedStopId.startsWith("unassignedStops/")
     ? `/${input.unassignedStopId}`
@@ -513,9 +499,7 @@ export async function deleteSpokeUnassignedStop(
   return spokeRequest<null>(config, path, {
     method: "DELETE",
     workflowStep: "CANCEL_UNASSIGNED_STOP",
-    idempotencyKey: input.idempotencyKey
-      ? `${input.idempotencyKey}:cancel-unassigned-stop`
-      : undefined,
+    idempotencyKey: input.idempotencyKey ? `${input.idempotencyKey}:cancel-unassigned-stop` : undefined,
   });
 }
 
@@ -525,7 +509,7 @@ export async function optimizeSpokePlan(
     planId: string;
     live: boolean;
     idempotencyKey: string;
-  }
+  },
 ): Promise<SpokeOperationResult> {
   const workflowStep = input.live ? "REOPTIMIZE_PLAN" : "OPTIMIZE_PLAN";
   const result = await spokeRequest(config, `/${input.planId}:${input.live ? "reoptimize" : "optimize"}`, {
@@ -541,7 +525,7 @@ export async function optimizeSpokePlan(
       "Spoke did not return an optimization operation id.",
       502,
       result.responsePayload,
-      workflowStep
+      workflowStep,
     );
   }
 
@@ -557,7 +541,7 @@ export async function waitForSpokeOperation(
   input: {
     operationId: string;
     stopId: string;
-  }
+  },
 ) {
   const deadline = Date.now() + config.optimizationMaxWaitMs;
   let lastResult: SpokeRequestResult<Record<string, unknown>> | null = null;
@@ -579,13 +563,11 @@ export async function waitForSpokeOperation(
           `Spoke optimization failed${code ? ` with ${code}` : ""}${message ? `: ${message}` : "."}`,
           502,
           result.responsePayload,
-          "POLL_OPTIMIZATION"
+          "POLL_OPTIMIZATION",
         );
       }
 
-      const skippedStops = Array.isArray(operationResult?.skippedStops)
-        ? operationResult.skippedStops
-        : [];
+      const skippedStops = Array.isArray(operationResult?.skippedStops) ? operationResult.skippedStops : [];
       const skippedCurrentStop = skippedStops.find((skipped) => {
         const skippedPayload = objectPayload(skipped);
         return skippedPayload?.id === input.stopId;
@@ -596,7 +578,7 @@ export async function waitForSpokeOperation(
           "Spoke optimization skipped this delivery stop.",
           502,
           result.responsePayload,
-          "POLL_OPTIMIZATION"
+          "POLL_OPTIMIZATION",
         );
       }
 
@@ -610,7 +592,7 @@ export async function waitForSpokeOperation(
     "Spoke optimization did not finish before the timeout.",
     502,
     lastResult?.responsePayload ?? null,
-    "POLL_OPTIMIZATION"
+    "POLL_OPTIMIZATION",
   );
 }
 
@@ -620,7 +602,7 @@ export async function distributeSpokePlan(
     planId: string;
     live: boolean;
     idempotencyKey: string;
-  }
+  },
 ) {
   const workflowStep = input.live ? "REDISTRIBUTE_PLAN" : "DISTRIBUTE_PLAN";
   return spokeRequest(config, `/${input.planId}:${input.live ? "redistribute" : "distribute"}`, {
@@ -630,19 +612,12 @@ export async function distributeSpokePlan(
   });
 }
 
-export function verifySpokeSignature(input: {
-  rawBody: string;
-  signature: string | null;
-  secret: string;
-}) {
+export function verifySpokeSignature(input: { rawBody: string; signature: string | null; secret: string }) {
   if (!input.signature) return false;
   const received = input.signature.replace(/^sha256=/i, "").trim();
   if (!/^[a-f0-9]{64}$/i.test(received)) return false;
 
-  const expected = crypto
-    .createHmac("sha256", input.secret)
-    .update(input.rawBody)
-    .digest("hex");
+  const expected = crypto.createHmac("sha256", input.secret).update(input.rawBody).digest("hex");
 
   return crypto.timingSafeEqual(Buffer.from(received, "hex"), Buffer.from(expected, "hex"));
 }
@@ -700,17 +675,23 @@ export function canAdvanceDispatchStatus(from: string, to: string) {
 }
 
 // Never use the recipient alone as proof. The same patient may have several stops.
-type StopEvidence={id?:string;trackingLink?:string;orderInfo?:{sellerOrderId?:string}};
-export async function readStopEvidence(stopId:string|null,merchantKey:string,recipient:string|null){
- const config={...getSpokeConfig(),timeoutMs:3500,maxAttempts:1};
- const options={workflowStep:"RECONCILE_STOP"};
- if(stopId&&/^(unassignedStops|plans\/[\w-]+\/stops)\/[\w-]+$/.test(stopId)){
-   const {responsePayload:stop}=await spokeRequest<StopEvidence>(config,"/"+stopId,options);
-   return stop?.id===stopId&&stop.orderInfo?.sellerOrderId===merchantKey?stop:null;
- }
- const query=new URLSearchParams({"filter.externalId":recipient??merchantKey});
- const {responsePayload:page}=await spokeRequest<{unassignedStops?:StopEvidence[];stops?:StopEvidence[];nextPageToken?:string}>(config,"/unassignedStops?"+query,options);
- if(page.nextPageToken)return null;
- const matches=(page.unassignedStops??page.stops??[]).filter(s=>s.orderInfo?.sellerOrderId===merchantKey&&s.id?.startsWith("unassignedStops/"));
- return matches.length===1?matches[0]:null;
+type StopEvidence = { id?: string; trackingLink?: string; orderInfo?: { sellerOrderId?: string } };
+export async function readStopEvidence(stopId: string | null, merchantKey: string, recipient: string | null) {
+  const config = { ...getSpokeConfig(), timeoutMs: 3500, maxAttempts: 1 };
+  const options = { workflowStep: "RECONCILE_STOP" };
+  if (stopId && /^(unassignedStops|plans\/[\w-]+\/stops)\/[\w-]+$/.test(stopId)) {
+    const { responsePayload: stop } = await spokeRequest<StopEvidence>(config, "/" + stopId, options);
+    return stop?.id === stopId && stop.orderInfo?.sellerOrderId === merchantKey ? stop : null;
+  }
+  const query = new URLSearchParams({ "filter.externalId": recipient ?? merchantKey });
+  const { responsePayload: page } = await spokeRequest<{
+    unassignedStops?: StopEvidence[];
+    stops?: StopEvidence[];
+    nextPageToken?: string;
+  }>(config, "/unassignedStops?" + query, options);
+  if (page.nextPageToken) return null;
+  const matches = (page.unassignedStops ?? page.stops ?? []).filter(
+    (s) => s.orderInfo?.sellerOrderId === merchantKey && s.id?.startsWith("unassignedStops/"),
+  );
+  return matches.length === 1 ? matches[0] : null;
 }

@@ -9,6 +9,7 @@ cp prisma/schema.prisma "$old/"
 cp -R prisma/migrations/2026{03,04,05,06,07,08,10,11}* "$old/migrations/"
 npx prisma migrate deploy --schema "$old/schema.prisma"
 echo "INSERT INTO \"Store\" (id, slug, name) VALUES ('old', 'old', 'Existing');" | npx prisma db execute --stdin --schema prisma/schema.prisma
+npx prisma db execute --file docs/delivery-preflight.sql --schema prisma/schema.prisma
 npm run db:deploy
 node -e 'const db=new(require("@prisma/client").PrismaClient)();db.store.findUniqueOrThrow({where:{id:"old"}}).finally(()=>db.$disconnect())'
 npm run test:db
